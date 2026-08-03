@@ -13,10 +13,11 @@
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>
 
-import bpy
 import time
-from . import vlm_collections
-from . import vlm_utils
+
+import bpy
+
+from . import vlm_collections, vlm_utils
 
 logger = vlm_utils.logger
 
@@ -33,37 +34,39 @@ def select_occluded(op, context):
     """
     logger.info("\nStarting occlusion selection")
 
-    bake_col = vlm_collections.get_collection(context.scene.collection, 'VLM.Bake', create=False)
+    bake_col = vlm_collections.get_collection(
+        context.scene.collection, "VLM.Bake", create=False
+    )
     if not bake_col:
-        op.report({'ERROR'}, "No 'VLM.Bake' collection to process")
-        return {'CANCELLED'}
+        op.report({"ERROR"}, "No 'VLM.Bake' collection to process")
+        return {"CANCELLED"}
 
     camera_object = context.scene.camera
     if not camera_object:
-        op.report({'ERROR'}, 'Bake camera is missing')
-        return {'CANCELLED'}
+        op.report({"ERROR"}, "Bake camera is missing")
+        return {"CANCELLED"}
 
     start_time = time.time()
     opt_mask_size = 512
-    
+
     opt_render_width, opt_render_height = vlm_utils.get_render_size(context)
     opt_ar = opt_render_width / opt_render_height
 
-    scene = bpy.data.scenes.new('VLM.Tmp Scene')
+    scene = bpy.data.scenes.new("VLM.Tmp Scene")
     scene.collection.objects.link(camera_object)
     scene.camera = camera_object
-    scene.render.engine = 'CYCLES'
+    scene.render.engine = "CYCLES"
     scene.render.resolution_y = opt_mask_size
     scene.render.resolution_x = int(opt_mask_size * opt_ar)
     scene.render.pixel_aspect_x = context.scene.render.pixel_aspect_x
-    scene.cycles.device = 'GPU'
+    scene.cycles.device = "GPU"
     scene.cycles.samples = 1
     scene.cycles.use_denoising = False
-    scene.world = None #bpy.data.worlds["VPX.Env.Black"]
+    scene.world = None  # bpy.data.worlds["VPX.Env.Black"]
     scene.view_layers[0].use_pass_combined = False
     scene.view_layers[0].use_pass_z = False
     scene.view_layers[0].use_pass_object_index = True
-    
+
     comp_tree = vlm_utils.get_or_create_compositing_tree(scene)
     nodes = comp_tree.nodes
     links = comp_tree.links
@@ -82,7 +85,9 @@ def select_occluded(op, context):
 
     bake_objects = []
     for col in bake_col.children:
-        if col.vlmSettings.is_opaque and col.vlmSettings.bake_mode == 'group': # playfield and movable are not considered as occluder
+        if (
+            col.vlmSettings.is_opaque and col.vlmSettings.bake_mode == "group"
+        ):  # playfield and movable are not considered as occluder
             bake_objects.extend(col.all_objects)
     initial_pass_ids = [o.pass_index for o in bake_objects]
     for i, o in enumerate(bake_objects, start=1):
@@ -92,13 +97,14 @@ def select_occluded(op, context):
 
     logger.info(". Rendering scene")
     bpy.ops.render.render(scene=scene.name)
-    
+
     logger.info(". Evaluating occluded objects")
-    pixels = bpy.data.images['Viewer Node'].pixels
+    pixels = bpy.data.images["Viewer Node"].pixels
     arr = [int(i) for i in pixels[::]]
     for i in arr[::4]:
-        if i > 0: bake_objects[i - 1].tag = False
-    bpy.ops.object.select_all(action='DESELECT')
+        if i > 0:
+            bake_objects[i - 1].tag = False
+    bpy.ops.object.select_all(action="DESELECT")
     for obj in bake_objects:
         if obj.tag:
             context.view_layer.objects.active = obj
@@ -106,8 +112,7 @@ def select_occluded(op, context):
     for o, pass_id in zip(bake_objects, initial_pass_ids):
         scene.collection.objects.unlink(o)
         o.pass_index = pass_id
-    
-    logger.info(f'Occlusion selection performed in {int(time.time() - start_time)}s.')
+
+    logger.info(f"Occlusion selection performed in {int(time.time() - start_time)}s.")
     bpy.data.scenes.remove(scene)
-    return {'FINISHED'}
-    
+    return {"FINISHED"}

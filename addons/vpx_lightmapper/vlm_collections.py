@@ -38,7 +38,9 @@ def get_synced_layer_collection_root(context, scene):
     finally:
         window.scene = previous_scene
     if root is None:
-        raise RuntimeError(f"Unable to obtain a valid layer_collection for scene '{scene.name}'")
+        raise RuntimeError(
+            f"Unable to obtain a valid layer_collection for scene '{scene.name}'"
+        )
     return root
 
 
@@ -53,7 +55,7 @@ def find_layer_collection(root_layer_collection, col):
     return found
 
 
-def create_collection(context, name, parent, create = True):
+def create_collection(context, name, parent, create=True):
     if name not in bpy.data.collections:
         if not create or parent is None:
             return False, None
@@ -82,9 +84,9 @@ def get_collection(parent_col, col_name, create=True):
     if col_name in parent_col.children:
         return parent_col.children[col_name]
     if create:
-        print(f'. Creating collection {col_name} in {parent_col.name}')
+        print(f". Creating collection {col_name} in {parent_col.name}")
         new_col = bpy.data.collections.new(col_name)
-        new_col.name = col_name # Force naming
+        new_col.name = col_name  # Force naming
         parent_col.children.link(new_col)
         return new_col
     return None
@@ -92,11 +94,21 @@ def get_collection(parent_col, col_name, create=True):
 
 def push_state(root_col=None):
     state = []
-    if not root_col: root_col = get_collection('ROOT', False)
+    if not root_col:
+        root_col = get_collection("ROOT", False)
     if root_col:
         for col in root_col.children:
             lc = find_layer_collection(bpy.context.view_layer.layer_collection, col)
-            state.append((col.name, col, lc.exclude, lc.indirect_only, col.hide_render, col.hide_viewport))
+            state.append(
+                (
+                    col.name,
+                    col,
+                    lc.exclude,
+                    lc.indirect_only,
+                    col.hide_render,
+                    col.hide_viewport,
+                )
+            )
             state.extend(push_state(col))
     return state
 
@@ -120,8 +132,8 @@ def move_to_col(obj, target_col):
     [col.objects.unlink(obj) for col in initial_collections]
     target_col.objects.link(obj)
     return (obj, initial_collections)
-    
-    
+
+
 def restore_col_links(saved_state):
     [col.objects.unlink(saved_state[0]) for col in saved_state[0].users_collection]
     [col.objects.link(saved_state[0]) for col in saved_state[1]]
@@ -141,8 +153,11 @@ def restore_all_col_links(saved_state):
 
 def exclude_all(context, root_col, exclude=True):
     rlc = context.view_layer.layer_collection
-    root_view_layer = find_layer_collection(rlc, root_col) # May be None for scene collection
-    if root_view_layer: root_view_layer.exclude = exclude
+    root_view_layer = find_layer_collection(
+        rlc, root_col
+    )  # May be None for scene collection
+    if root_view_layer:
+        root_view_layer.exclude = exclude
     for col in root_col.children:
         exclude_all(context, col, exclude)
 
@@ -152,4 +167,3 @@ def hide_all(context, root_col, exclude=True):
     find_layer_collection(rlc, root_col).hide_viewport = exclude
     for col in root_col.children:
         hide_all(context, col, exclude)
-    

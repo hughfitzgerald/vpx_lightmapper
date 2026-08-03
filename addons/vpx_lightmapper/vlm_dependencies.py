@@ -14,13 +14,11 @@
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>
 
 
-import bpy
-import os
-import sys
-import subprocess
 import importlib
+import os
+import subprocess
+import sys
 from collections import namedtuple
-
 
 """
 ***********************************************************************************************************************************
@@ -35,6 +33,7 @@ https://github.com/robertguetzkow/blender-python-examples
 """
 
 Dependency = namedtuple("Dependency", ["module", "package", "name"])
+
 
 def import_module(module_name, global_name=None, reload=True):
     """
@@ -104,7 +103,11 @@ def install_and_import_module(module_name, package_name=None, global_name=None):
     environ_copy = dict(os.environ)
     environ_copy["PYTHONNOUSERSITE"] = "1"
 
-    subprocess.run([sys.executable, "-m", "pip", "install", package_name], check=True, env=environ_copy)
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", package_name],
+        check=True,
+        env=environ_copy,
+    )
 
     # The installation succeeded, attempt to import the module again
     import_module(module_name, global_name)
@@ -113,16 +116,21 @@ def install_and_import_module(module_name, package_name=None, global_name=None):
 def install_dependencies(dependencies):
     install_pip()
     for dependency in dependencies:
-        install_and_import_module(module_name=dependency.module,
-                                  package_name=dependency.package,
-                                  global_name=dependency.name)
+        install_and_import_module(
+            module_name=dependency.module,
+            package_name=dependency.package,
+            global_name=dependency.name,
+        )
+
 
 def import_dependencies(dependencies):
     missing_deps = False
     for dependency in dependencies:
         try:
             import_module(module_name=dependency.module, global_name=dependency.name)
-        except ModuleNotFoundError as err:
-            print(f"Missing dependency '{dependency.module}' (either it is not installed or you need to restart Blender)")
+        except ModuleNotFoundError:
+            print(
+                f"Missing dependency '{dependency.module}' (either it is not installed or you need to restart Blender)"
+            )
             missing_deps = True
     return not missing_deps

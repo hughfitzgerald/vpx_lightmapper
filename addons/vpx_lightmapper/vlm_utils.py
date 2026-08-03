@@ -13,35 +13,38 @@
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>
 
-import bpy
 import array
-import os
-import re
-import pathlib
-import gpu
-import math
-import mathutils
-import functools
 import datetime
-import string
-import unicodedata
+import functools
 import logging
 import logging.handlers
-from mathutils import Vector
-from gpu_extras.presets import draw_texture_2d
-from gpu_extras.batch import batch_for_shader
-from . import vlm_collections
-from . import biff_io
+import math
+import os
+import pathlib
+import re
+import string
+import unicodedata
 
-logger = logging.getLogger('vlm')
+import bpy
+import gpu
+import mathutils
+from gpu_extras.batch import batch_for_shader
+from mathutils import Vector
+
+from . import vlm_collections
+
+logger = logging.getLogger("vlm")
 logger.setLevel(logging.DEBUG)
 
+
 def get_global_scale(context):
-    if context.scene.vlmSettings.units_mode == 'vpx':
-        return 0.01 # VPX units
+    if context.scene.vlmSettings.units_mode == "vpx":
+        return 0.01  # VPX units
     else:
         # 50 VP units = 1 1/16" ball = 1.0625" = 2.69875 cm
-        return 0.01 * 2.69875 / 50 # Metric scale (imperial is performed by blender itself)
+        return (
+            0.01 * 2.69875 / 50
+        )  # Metric scale (imperial is performed by blender itself)
 
 
 def get_eevee_engine_id():
@@ -52,11 +55,16 @@ def get_eevee_engine_id():
     breaks as soon as Blender's naming changes again, as it did going into 5.x), ask the
     running Blender what it actually registered and use that.
     """
-    valid_ids = {item.identifier for item in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items}
-    for candidate in ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE'):
+    valid_ids = {
+        item.identifier
+        for item in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items
+    }
+    for candidate in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
         if candidate in valid_ids:
             return candidate
-    raise RuntimeError(f"No supported EEVEE render engine found on this Blender build (available: {sorted(valid_ids)})")
+    raise RuntimeError(
+        f"No supported EEVEE render engine found on this Blender build (available: {sorted(valid_ids)})"
+    )
 
 
 def get_or_create_compositing_tree(scene):
@@ -69,11 +77,13 @@ def get_or_create_compositing_tree(scene):
     auto-creates scene.node_tree once use_nodes is set True; 5.0+ requires
     explicitly creating and assigning a CompositorNodeTree ourselves.
     """
-    if hasattr(scene, 'node_tree'):
+    if hasattr(scene, "node_tree"):
         scene.use_nodes = True
         return scene.node_tree
     if scene.compositing_node_group is None:
-        scene.compositing_node_group = bpy.data.node_groups.new(f'{scene.name} Compositing', 'CompositorNodeTree')
+        scene.compositing_node_group = bpy.data.node_groups.new(
+            f"{scene.name} Compositing", "CompositorNodeTree"
+        )
     return scene.compositing_node_group
 
 
@@ -89,8 +99,10 @@ def get_or_create_composite_output_node(tree):
     try:
         return tree.nodes.new("CompositorNodeComposite")
     except RuntimeError:
-        if not any(s.in_out == 'OUTPUT' for s in tree.interface.items_tree):
-            tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        if not any(s.in_out == "OUTPUT" for s in tree.interface.items_tree):
+            tree.interface.new_socket(
+                name="Image", in_out="OUTPUT", socket_type="NodeSocketColor"
+            )
         return tree.nodes.new("NodeGroupOutput")
 
 
@@ -109,19 +121,21 @@ def set_node_option(node, prop_name, value, input_name=None):
         return True
     search_name = (input_name or prop_name).lower()
     for socket in node.inputs:
-        if socket.name.lower() == search_name and hasattr(socket, 'default_value'):
+        if socket.name.lower() == search_name and hasattr(socket, "default_value"):
             socket.default_value = value
             return True
-    logger.warning(f"Could not set '{prop_name}' on node '{node.bl_idname}' (not a property or matching input on this Blender version) -- using the node's default instead")
+    logger.warning(
+        f"Could not set '{prop_name}' on node '{node.bl_idname}' (not a property or matching input on this Blender version) -- using the node's default instead"
+    )
     return False
 
 
 def get_lm_threshold():
-    ''' 
-    The lightmap influence threshold used for pruning uinfluenced lightmap faces (Face 
+    """
+    The lightmap influence threshold used for pruning uinfluenced lightmap faces (Face
     with a max RGB channel value below this value will be pruned to limit mesh size and overdraw).
-    '''
-    #return 1.0 / (256.0 * 2.0) # Lowest threshold (2 * 1 bit precision) => 0.00195
+    """
+    # return 1.0 / (256.0 * 2.0) # Lowest threshold (2 * 1 bit precision) => 0.00195
     return 0.01
 
 
@@ -137,10 +151,16 @@ def get_render_size(context):
     max_u = max_v = -100000000
     playfield_width = context.scene.vlmSettings.playfield_width * (2.54 / 100.0)
     playfield_height = context.scene.vlmSettings.playfield_height * (2.54 / 100.0)
-    pf = (mathutils.Vector((0.0, -playfield_height, 0.0)), mathutils.Vector((playfield_width, -playfield_height, 0.0)), mathutils.Vector((0, 0.0, 0.0)), mathutils.Vector((playfield_width, 0.0, 0.0)))
+    pf = (
+        mathutils.Vector((0.0, -playfield_height, 0.0)),
+        mathutils.Vector((playfield_width, -playfield_height, 0.0)),
+        mathutils.Vector((0, 0.0, 0.0)),
+        mathutils.Vector((playfield_width, 0.0, 0.0)),
+    )
     for co in pf:
         p1 = modelview_matrix @ Vector((co[0], co[1], co[2], 1))
-        if p1.z == 0.0: p1.z = 0.00001
+        if p1.z == 0.0:
+            p1.z = 0.00001
         u = (-p1.x * ((1.0 / camsize) / p1.z)) / 2.0
         v = (-p1.y * ((1.0 / camsize) / p1.z)) / 2.0
         min_v = min(min_v, v)
@@ -153,9 +173,15 @@ def get_render_size(context):
         logger.error("ERROR: invalid view")
         return
     ar = context.scene.render.resolution_x / context.scene.render.resolution_y
-    rh = round(context.scene.vlmSettings.render_height * context.scene.vlmSettings.render_ratio / (100.0 * v_size))
+    rh = round(
+        context.scene.vlmSettings.render_height
+        * context.scene.vlmSettings.render_ratio
+        / (100.0 * v_size)
+    )
     rw = round(rh * ar)
-    print(f'. Render size computed to {int(rw)}x{int(rh)} for an expected playfield render of {round(u_size*rw)}x{round(v_size*rh)}, target playfield height was {round(context.scene.vlmSettings.render_height * context.scene.vlmSettings.render_ratio / 100.0)}')
+    print(
+        f". Render size computed to {int(rw)}x{int(rh)} for an expected playfield render of {round(u_size * rw)}x{round(v_size * rh)}, target playfield height was {round(context.scene.vlmSettings.render_height * context.scene.vlmSettings.render_ratio / 100.0)}"
+    )
     return (int(rw), int(rh))
 
 
@@ -173,8 +199,10 @@ def update_render_size(op, context):
 
 
 def run_with_logger(op):
-    #file_handler = logging.FileHandler(bpy.path.abspath("//vlm.log"))
-    file_handler = logging.handlers.RotatingFileHandler(bpy.path.abspath("//vlm.log"), maxBytes=(1024*1024*4), backupCount=3)
+    # file_handler = logging.FileHandler(bpy.path.abspath("//vlm.log"))
+    file_handler = logging.handlers.RotatingFileHandler(
+        bpy.path.abspath("//vlm.log"), maxBytes=(1024 * 1024 * 4), backupCount=3
+    )
     stream_handler = logging.StreamHandler()
     try:
         logger.addHandler(file_handler)
@@ -182,14 +210,14 @@ def run_with_logger(op):
         return op()
     except Exception as e:
         logger.exception(e)  # logs the full traceback, not just the message
-        return {'CANCELLED'}
+        return {"CANCELLED"}
     finally:
         logger.removeHandler(file_handler)
         logger.removeHandler(stream_handler)
         file_handler.close()
-    
 
-# 3D tri area ABC is half the length of AB cross product AC 
+
+# 3D tri area ABC is half the length of AB cross product AC
 def tri_area(co1, co2, co3):
     return (co2 - co1).cross(co3 - co1).length / 2.0
 
@@ -198,8 +226,8 @@ def tri_area(co1, co2, co3):
 # https://developer.blender.org/diffusion/B/browse/master/source/blender/editors/uvedit/uvedit_unwrap_ops.c
 # https://developer.blender.org/diffusion/B/browse/master/source/blender/blenlib/intern/uvproject.c
 # ar is x/y render resolution, including pixel aspect ratio
-def project_uv(camera, obj, ar, uv_layer = None):
-    if camera.type != 'CAMERA':
+def project_uv(camera, obj, ar, uv_layer=None):
+    if camera.type != "CAMERA":
         raise Exception(f"Object {camera.name} is not a camera.")
     mesh = obj.data
     obj_mat = obj.matrix_world
@@ -219,39 +247,55 @@ def project_uv(camera, obj, ar, uv_layer = None):
         y_mirror = 1.0
         for loop_idx in face.loop_indices:
             co = mesh.vertices[mesh.loops[loop_idx].vertex_index].co
-            p1 = modelview_matrix @ obj_mat @ Vector((co[0], y_mirror * co[1], co[2], 1))
-            if p1.z == 0.0: p1.z = 0.00001
+            p1 = (
+                modelview_matrix @ obj_mat @ Vector((co[0], y_mirror * co[1], co[2], 1))
+            )
+            if p1.z == 0.0:
+                p1.z = 0.00001
             u = shiftx + xasp * (-p1.x * ((1.0 / camsize) / p1.z)) / 2.0
             v = shifty + yasp * (-p1.y * ((1.0 / camsize) / p1.z)) / 2.0
             uv_layer.data[loop_idx].uv = (u, v)
-    
-    
+
+
 def fixSlash(filepath: str) -> str:
-    """convert \\\+ to /"""
+    """convert \\\\+ to /"""
     filepath = re.sub(r"\\+", "/", filepath)
     filepath = re.sub(r"\/+", "/", filepath)
     return filepath
-    
+
 
 def get_assetlib_path():
     return fixSlash(os.path.dirname(__file__)) + "/assets/"
- 
- 
+
+
 def get_library_path():
-    #os.path.join(os.path.dirname(os.path.abspath(__file__)), "/assets/VPXMeshes.blend")
+    # os.path.join(os.path.dirname(os.path.abspath(__file__)), "/assets/VPXMeshes.blend")
     return fixSlash(os.path.dirname(__file__)) + "/assets/VPXMeshes.blend"
- 
- 
+
+
 def get_vpx_item(context, vpx_name, vpx_subpart, single=False):
-    '''
+    """
     Search the complete scene for objects linked to the given vpx object/subpart
     Depending on single argument, returns a list of the found objects, eventually empty if none found
     or the first found element (or None if not found)
-    '''
+    """
     if single:
-        return next((o for o in context.scene.objects if vpx_name in o.vlmSettings.vpx_object.split(';') and o.vlmSettings.vpx_subpart == vpx_subpart), None)
+        return next(
+            (
+                o
+                for o in context.scene.objects
+                if vpx_name in o.vlmSettings.vpx_object.split(";")
+                and o.vlmSettings.vpx_subpart == vpx_subpart
+            ),
+            None,
+        )
     else:
-        return [o for o in context.scene.objects if vpx_name in o.vlmSettings.vpx_object.split(';') and o.vlmSettings.vpx_subpart == vpx_subpart]
+        return [
+            o
+            for o in context.scene.objects
+            if vpx_name in o.vlmSettings.vpx_object.split(";")
+            and o.vlmSettings.vpx_subpart == vpx_subpart
+        ]
 
 
 def load_library():
@@ -260,58 +304,78 @@ def load_library():
     """
     librarypath = get_library_path()
     if not os.path.isfile(librarypath):
-        print(f'{librarypath} does not exist')
+        print(f"{librarypath} does not exist")
     with bpy.data.libraries.load(librarypath, link=False) as (data_from, data_to):
-        data_to.objects = [name for name in data_from.objects if name.startswith("VPX.Core.")]
-        data_to.images = [name for name in data_from.images if name.startswith("VPX.Core.")]
-        data_to.materials = [name for name in data_from.materials if name.startswith("VPX.Core.Mat.")]
-        data_to.node_groups = ('VLM.BakeInfo', 'VPX.Material', 'VPX.Flasher', 'VPX.Light')
+        data_to.objects = [
+            name for name in data_from.objects if name.startswith("VPX.Core.")
+        ]
+        data_to.images = [
+            name for name in data_from.images if name.startswith("VPX.Core.")
+        ]
+        data_to.materials = [
+            name for name in data_from.materials if name.startswith("VPX.Core.Mat.")
+        ]
+        data_to.node_groups = (
+            "VLM.BakeInfo",
+            "VPX.Material",
+            "VPX.Flasher",
+            "VPX.Light",
+        )
 
 
 def clean_filename(filename):
     whitelist = "-_.() %s%s" % (string.ascii_letters, string.digits)
-    
+
     # keep only valid ascii chars
-    cleaned_filename = unicodedata.normalize('NFKD', filename).encode('ASCII', 'ignore').decode()
-    
+    cleaned_filename = (
+        unicodedata.normalize("NFKD", filename).encode("ASCII", "ignore").decode()
+    )
+
     # keep only whitelisted chars
-    cleaned_filename = ''.join(c for c in cleaned_filename if c in whitelist)
+    cleaned_filename = "".join(c for c in cleaned_filename if c in whitelist)
     char_limit = 255
-    if len(cleaned_filename)>char_limit:
-        print("Warning, filename truncated because it was over {}. Filenames may no longer be unique".format(char_limit))
-    return cleaned_filename[:char_limit]    
+    if len(cleaned_filename) > char_limit:
+        print(
+            f"Warning, filename truncated because it was over {char_limit}. Filenames may no longer be unique"
+        )
+    return cleaned_filename[:char_limit]
 
 
 def push_render_settings(set_raw):
-    state = (bpy.context.scene.render.use_border, bpy.context.scene.render.use_crop_to_border,
-                bpy.context.scene.render.border_min_x, bpy.context.scene.render.border_max_x,
-                bpy.context.scene.render.border_min_y, bpy.context.scene.render.border_max_y,
-                bpy.context.scene.view_settings.view_transform,
-                bpy.context.scene.view_settings.look,
-                bpy.context.scene.render.pixel_aspect_x, bpy.context.scene.render.pixel_aspect_y,
-                bpy.context.scene.render.engine,
-                bpy.context.scene.render.film_transparent,
-                bpy.context.scene.eevee.taa_render_samples,
-                bpy.context.scene.render.image_settings.file_format,
-                bpy.context.scene.render.image_settings.color_mode,
-                bpy.context.scene.render.image_settings.color_depth,
-                bpy.context.scene.cycles.samples,
-                bpy.context.scene.cycles.use_denoising,
-                bpy.context.scene.render.image_settings.exr_codec,
-                bpy.context.scene.render.bake.use_clear,
-                bpy.context.scene.render.bake.use_selected_to_active,
-                bpy.context.scene.use_nodes,
-                bpy.context.scene.render.resolution_x,
-                bpy.context.scene.render.resolution_y,
-                bpy.context.view_layer.use_pass_combined,
-                bpy.context.view_layer.use_pass_object_index,
-                bpy.context.scene.render.bake.cage_extrusion,
-                bpy.context.scene.view_settings.exposure,
-                bpy.context.scene.view_settings.gamma,
-                )
+    state = (
+        bpy.context.scene.render.use_border,
+        bpy.context.scene.render.use_crop_to_border,
+        bpy.context.scene.render.border_min_x,
+        bpy.context.scene.render.border_max_x,
+        bpy.context.scene.render.border_min_y,
+        bpy.context.scene.render.border_max_y,
+        bpy.context.scene.view_settings.view_transform,
+        bpy.context.scene.view_settings.look,
+        bpy.context.scene.render.pixel_aspect_x,
+        bpy.context.scene.render.pixel_aspect_y,
+        bpy.context.scene.render.engine,
+        bpy.context.scene.render.film_transparent,
+        bpy.context.scene.eevee.taa_render_samples,
+        bpy.context.scene.render.image_settings.file_format,
+        bpy.context.scene.render.image_settings.color_mode,
+        bpy.context.scene.render.image_settings.color_depth,
+        bpy.context.scene.cycles.samples,
+        bpy.context.scene.cycles.use_denoising,
+        bpy.context.scene.render.image_settings.exr_codec,
+        bpy.context.scene.render.bake.use_clear,
+        bpy.context.scene.render.bake.use_selected_to_active,
+        bpy.context.scene.use_nodes,
+        bpy.context.scene.render.resolution_x,
+        bpy.context.scene.render.resolution_y,
+        bpy.context.view_layer.use_pass_combined,
+        bpy.context.view_layer.use_pass_object_index,
+        bpy.context.scene.render.bake.cage_extrusion,
+        bpy.context.scene.view_settings.exposure,
+        bpy.context.scene.view_settings.gamma,
+    )
     if set_raw:
-        bpy.context.scene.view_settings.view_transform = 'Raw'
-        bpy.context.scene.view_settings.look = 'None'
+        bpy.context.scene.view_settings.view_transform = "Raw"
+        bpy.context.scene.view_settings.look = "None"
     return state
 
 
@@ -348,61 +412,69 @@ def pop_render_settings(state):
 
 
 def apply_split_normals(me):
-	# Write the blender internal smoothing as custom split vertex normals
-    if bpy.app.version < (4, 1, 0): # FIXME Remove for Blender 4.1
+    # Write the blender internal smoothing as custom split vertex normals
+    if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
         me.calc_normals_split()
-        cl_nors = array.array('f', [0.0] * (len(me.loops) * 3))
-        me.loops.foreach_get('normal', cl_nors)
-        me.polygons.foreach_set('use_smooth', [False] * len(me.polygons))
+        cl_nors = array.array("f", [0.0] * (len(me.loops) * 3))
+        me.loops.foreach_get("normal", cl_nors)
+        me.polygons.foreach_set("use_smooth", [False] * len(me.polygons))
         nors_split_set = tuple(zip(*(iter(cl_nors),) * 3))
         me.normals_split_custom_set(nors_split_set)
         # Enable the use custom split normals data
         me.use_auto_smooth = True
 
 
-def get_bakepath(context, type='ROOT'):
-    if context.blend_data.filepath == '':
+def get_bakepath(context, type="ROOT"):
+    if context.blend_data.filepath == "":
         return None
-    if type == 'RENDERS':
+    if type == "RENDERS":
         return f"//{os.path.splitext(bpy.path.basename(context.blend_data.filepath))[0]} - Bakes/Renders/"
-    elif type == 'MASKS':
+    elif type == "MASKS":
         return f"//{os.path.splitext(bpy.path.basename(context.blend_data.filepath))[0]} - Bakes/Object Masks/"
-    elif type == 'EXPORT':
+    elif type == "EXPORT":
         return f"//{os.path.splitext(bpy.path.basename(context.blend_data.filepath))[0]} - Bakes/Export/"
     return f"//{os.path.splitext(bpy.path.basename(context.blend_data.filepath))[0]} - Bakes/"
 
 
 def get_packmap_bakepath(context, mat):
-    light = mat.get('VLM.Light')
-    render = mat.get('VLM.Render')
-    bakepath = get_bakepath(context, type='RENDERS')
+    light = mat.get("VLM.Light")
+    render = mat.get("VLM.Render")
+    bakepath = get_bakepath(context, type="RENDERS")
     if bakepath is None or render is None or light is None:
         return None
-    return f'{bakepath}{light} - Group {render}.exr' if isinstance(render, int) else f'{bakepath}{light} - Bake - {render}.exr'
+    return (
+        f"{bakepath}{light} - Group {render}.exr"
+        if isinstance(render, int)
+        else f"{bakepath}{light} - Bake - {render}.exr"
+    )
 
 
 def get_packmap_normalmappath(context, mat):
-    render = mat.get('VLM.Render')
-    bakepath = get_bakepath(context, type='RENDERS')
+    render = mat.get("VLM.Render")
+    bakepath = get_bakepath(context, type="RENDERS")
     if bakepath is None or render is None:
         return None
-    return f'{bakepath}NormalMap - Group {render}.exr' if isinstance(render, int) else f'{bakepath}NormalMap - Bake - {render}.exr'
+    return (
+        f"{bakepath}NormalMap - Group {render}.exr"
+        if isinstance(render, int)
+        else f"{bakepath}NormalMap - Bake - {render}.exr"
+    )
 
 
 def set_selected_and_active(context, obj):
-    bpy.ops.object.select_all(action='DESELECT')
+    bpy.ops.object.select_all(action="DESELECT")
     context.view_layer.objects.active = obj
     obj.select_set(True)
 
 
 def strip_vlm(name):
-    if name.startswith('VLM.'):
+    if name.startswith("VLM."):
         return name[4:]
     return name
-    
+
 
 def format_time(length_in_seconds):
-    return str(datetime.timedelta(seconds=length_in_seconds)).split('.')[0]
+    return str(datetime.timedelta(seconds=length_in_seconds)).split(".")[0]
 
 
 def image_by_path(path):
@@ -415,17 +487,17 @@ def image_by_path(path):
 def get_image_or_black(path, black_is_none=False):
     existing = image_by_path(path)
     if existing:
-        return ('existing', existing)
+        return ("existing", existing)
     elif os.path.exists(bpy.path.abspath(path)):
-        return ('loaded', bpy.data.images.load(path, check_existing=False))
+        return ("loaded", bpy.data.images.load(path, check_existing=False))
     elif black_is_none:
-        return ('black', None)
+        return ("black", None)
     else:
-        black_image = bpy.data.images.get('VLM.NoTex')
+        black_image = bpy.data.images.get("VLM.NoTex")
         if not black_image:
-            black_image = bpy.data.images.new('VLM.NoTex', 1, 1)
-            black_image.generated_type = 'BLANK'
-        return ('black', black_image)
+            black_image = bpy.data.images.new("VLM.NoTex", 1, 1)
+            black_image.generated_type = "BLANK"
+        return ("black", black_image)
 
 
 def mkpath(path):
@@ -436,51 +508,91 @@ def is_rgb_led(objects):
     n_objects = len(objects)
     if n_objects == 0 or not objects[0].vlmSettings.is_rgb_led:
         return False
-    colors = [o.data.color for o in objects if o.type=='LIGHT']
+    colors = [o.data.color for o in objects if o.type == "LIGHT"]
     n_colors = len(colors)
     if n_colors != n_objects:
-        print(f". Lights are marked as RGB Led but use colored emitter which are baked with their colors instead of full white (Lights: {[o.name for o in objects]}).")
+        print(
+            f". Lights are marked as RGB Led but use colored emitter which are baked with their colors instead of full white (Lights: {[o.name for o in objects]})."
+        )
         return True
     if n_objects == 1:
         return True
-    base_color = functools.reduce(lambda a, b: (a[0]+b[0], a[1]+b[1], a[2]+b[2]), colors)
-    base_color = (base_color[0] / n_colors, base_color[1] / n_colors, base_color[2] / n_colors)
-    max_dif = max(map(lambda a: mathutils.Vector((a[0] - base_color[0], a[1] - base_color[1], a[2] - base_color[2])).length_squared, colors))
+    base_color = functools.reduce(
+        lambda a, b: (a[0] + b[0], a[1] + b[1], a[2] + b[2]), colors
+    )
+    base_color = (
+        base_color[0] / n_colors,
+        base_color[1] / n_colors,
+        base_color[2] / n_colors,
+    )
+    max_dif = max(
+        map(
+            lambda a: (
+                mathutils.Vector(
+                    (a[0] - base_color[0], a[1] - base_color[1], a[2] - base_color[2])
+                ).length_squared
+            ),
+            colors,
+        )
+    )
     threshold = 0.1
     if max_dif >= threshold * threshold:
-        print(f". Lights are marked as RGB Led but use different colors (Lights: {[o.name for o in objects]}).")
+        print(
+            f". Lights are marked as RGB Led but use different colors (Lights: {[o.name for o in objects]})."
+        )
     return True
-        
+
 
 def get_lightings(context):
     """Return the list of lighting situations to be rendered as dictionary of tuples
-        (name, is lightmap, light collection, lights, custom data)
+    (name, is lightmap, light collection, lights, custom data)
     """
     light_scenarios = []
-    light_cols = vlm_collections.get_collection(context.scene.collection, 'VLM.Lights', create=False)
-    if light_cols is None: return light_scenarios
+    light_cols = vlm_collections.get_collection(
+        context.scene.collection, "VLM.Lights", create=False
+    )
+    if light_cols is None:
+        return light_scenarios
     for light_col in (l for l in light_cols.children if not l.hide_render):
         lights = light_col.all_objects
-        if light_col.vlmSettings.light_mode == 'solid': # Base solid bake
-            light_scenarios.append( [light_col.name, False, light_col, lights] )
-        elif light_col.vlmSettings.light_mode == 'group': # Lightmap of a group of lights
-            light_scenarios.append( [light_col.name, True, light_col, lights] )
-        elif light_col.vlmSettings.light_mode == 'split': # Lightmaps for multiple VPX lights
-            for vpx_lights in {tuple(sorted(set(l.vlmSettings.vpx_object.split(';')))) for l in lights}:
-                light_group = [l for l in lights if tuple(sorted(set(l.vlmSettings.vpx_object.split(';')))) == vpx_lights]
+        if light_col.vlmSettings.light_mode == "solid":  # Base solid bake
+            light_scenarios.append([light_col.name, False, light_col, lights])
+        elif (
+            light_col.vlmSettings.light_mode == "group"
+        ):  # Lightmap of a group of lights
+            light_scenarios.append([light_col.name, True, light_col, lights])
+        elif (
+            light_col.vlmSettings.light_mode == "split"
+        ):  # Lightmaps for multiple VPX lights
+            for vpx_lights in {
+                tuple(sorted(set(l.vlmSettings.vpx_object.split(";")))) for l in lights
+            }:
+                light_group = [
+                    l
+                    for l in lights
+                    if tuple(sorted(set(l.vlmSettings.vpx_object.split(";"))))
+                    == vpx_lights
+                ]
                 name = f"{light_col.name}-{vpx_lights[0]}"
-                light_scenarios.append( [name, True, light_col, light_group] )
+                light_scenarios.append([name, True, light_col, light_group])
     # Sort by scenario name, starting by scenarios with custom world
-    return sorted(light_scenarios, key=lambda scenario: f'0{scenario[0]}' if scenario[2].vlmSettings.world else f'1{scenario[0]}')
+    return sorted(
+        light_scenarios,
+        key=lambda scenario: (
+            f"0{scenario[0]}" if scenario[2].vlmSettings.world else f"1{scenario[0]}"
+        ),
+    )
 
 
 def get_n_lightings(context):
     return len(get_lightings(context))
-    
-    
+
+
 def get_n_render_groups(context):
     n = 0
-    bake_col = vlm_collections.get_collection(context.scene.collection, 'VLM.Bake', create=False)
+    bake_col = vlm_collections.get_collection(
+        context.scene.collection, "VLM.Bake", create=False
+    )
     if bake_col is not None:
         for obj in bake_col.all_objects:
             n = max(n, obj.vlmSettings.render_group + 1)
@@ -492,7 +604,7 @@ def render_mask(context, width, height, target_image, view_matrix, projection_ma
     to the given image (not saved)
     """
     offscreen = gpu.types.GPUOffScreen(width, height)
-    area = next((a for a in context.screen.areas if a.type == 'VIEW_3D'), None)
+    area = next((a for a in context.screen.areas if a.type == "VIEW_3D"), None)
     space = area.spaces.active
     state = [
         space.overlay.show_floor,
@@ -503,16 +615,16 @@ def render_mask(context, width, height, target_image, view_matrix, projection_ma
         space.shading.color_type,
         space.shading.single_color,
         space.shading.type,
-        space.shading.render_pass
+        space.shading.render_pass,
     ]
     space.overlay.show_floor = False
     space.overlay.show_overlays = False
-    space.shading.background_type = 'VIEWPORT'
-    space.shading.background_color = (0,0,0)
-    space.shading.light = 'FLAT'
-    space.shading.color_type = 'SINGLE'
-    space.shading.single_color = (1,0, 0)
-    space.shading.type = 'SOLID'
+    space.shading.background_type = "VIEWPORT"
+    space.shading.background_color = (0, 0, 0)
+    space.shading.light = "FLAT"
+    space.shading.color_type = "SINGLE"
+    space.shading.single_color = (1, 0, 0)
+    space.shading.type = "SOLID"
     with offscreen.bind():
         fb = gpu.state.active_framebuffer_get()
         fb.clear(color=(0.0, 0.0, 0.0, 0.0))
@@ -523,22 +635,19 @@ def render_mask(context, width, height, target_image, view_matrix, projection_ma
             area.regions[-1],
             view_matrix,
             projection_matrix,
-            do_color_management=False)
+            do_color_management=False,
+        )
         vert_out = gpu.types.GPUStageInterfaceInfo("vlm_translucency_iface")
-        vert_out.smooth('VEC2', "uvInterp")
+        vert_out.smooth("VEC2", "uvInterp")
 
         shader_info = gpu.types.GPUShaderCreateInfo()
-        shader_info.sampler(0, 'FLOAT_2D', "image")
-        shader_info.vertex_in(0, 'VEC2', "position")
-        shader_info.vertex_in(1, 'VEC2', "uv")
+        shader_info.sampler(0, "FLOAT_2D", "image")
+        shader_info.vertex_in(0, "VEC2", "position")
+        shader_info.vertex_in(1, "VEC2", "uv")
         shader_info.vertex_out(vert_out)
-        shader_info.fragment_out(0, 'VEC4', "FragColor")
+        shader_info.fragment_out(0, "VEC4", "FragColor")
         shader_info.vertex_source(
-            "void main()"
-            "{"
-            "  uvInterp = uv;"
-            "  gl_Position = vec4(position, 0.0, 1.0);"
-            "}"
+            "void main(){  uvInterp = uv;  gl_Position = vec4(position, 0.0, 1.0);}"
         )
         shader_info.fragment_source(
             "void main()"
@@ -553,38 +662,45 @@ def render_mask(context, width, height, target_image, view_matrix, projection_ma
         bw_shader.bind()
         bw_shader.uniform_sampler("image", offscreen.texture_color)
         batch_for_shader(
-            bw_shader, 'TRI_FAN',
+            bw_shader,
+            "TRI_FAN",
             {
                 "position": ((-1, -1), (1, -1), (1, 1), (-1, 1)),
                 "uv": ((0, 0), (1, 0), (1, 1), (0, 1)),
             },
         ).draw(bw_shader)
-        buffer = gpu.state.active_framebuffer_get().read_color(0, 0, width, height, 4, 0, 'UBYTE')
+        buffer = gpu.state.active_framebuffer_get().read_color(
+            0, 0, width, height, 4, 0, "UBYTE"
+        )
     offscreen.free()
     space.overlay.show_floor = state[0]
     space.overlay.show_overlays = state[1]
     space.shading.background_type = state[2]
     space.shading.background_color = state[3]
     space.shading.light = state[4]
-    if state[5] != '':
+    if state[5] != "":
         space.shading.color_type = state[5]
     space.shading.single_color = state[6]
     space.shading.type = state[7]
-    
+
     target_image.scale(width, height)
     buffer.dimensions = width * height * 4
     target_image.pixels = [v / 255 for v in buffer]
 
 
 def render_blueprint(context, height, is_solid):
-    image_name = 'blueprint'
+    image_name = "blueprint"
     playfield_width = context.scene.vlmSettings.playfield_width * (2.54 / 100.0)
     playfield_height = context.scene.vlmSettings.playfield_height * (2.54 / 100.0)
-    view_matrix = mathutils.Matrix.LocRotScale(mathutils.Vector((-1.0, 1.0, 0)), None, mathutils.Vector((2.0 / playfield_width, 2.0 / playfield_height, 0.1)))
-    projection_matrix = mathutils.Matrix.OrthoProjection('XY', 4)
+    view_matrix = mathutils.Matrix.LocRotScale(
+        mathutils.Vector((-1.0, 1.0, 0)),
+        None,
+        mathutils.Vector((2.0 / playfield_width, 2.0 / playfield_height, 0.1)),
+    )
+    projection_matrix = mathutils.Matrix.OrthoProjection("XY", 4)
     width = int(height * playfield_width / playfield_height)
     offscreen = gpu.types.GPUOffScreen(width, height)
-    area = next((a for a in context.screen.areas if a.type == 'VIEW_3D'), None)
+    area = next((a for a in context.screen.areas if a.type == "VIEW_3D"), None)
     space = area.spaces.active
     state = [
         space.overlay.show_floor,
@@ -596,22 +712,22 @@ def render_blueprint(context, height, is_solid):
         space.shading.single_color,
         space.shading.type,
         space.shading.render_pass,
-        #show_xray,
-        #show_xray_wireframe
+        # show_xray,
+        # show_xray_wireframe
     ]
     space.overlay.show_floor = False
     space.overlay.show_overlays = False
-    space.shading.background_type = 'VIEWPORT'
-    space.shading.background_color = (1,1,1)
-    space.shading.light = 'FLAT'
-    space.shading.color_type = 'SINGLE'
-    space.shading.single_color = (0,0,0)
-    #space.shading.show_xray = True
-    #space.shading.show_xray_wireframe = True
+    space.shading.background_type = "VIEWPORT"
+    space.shading.background_color = (1, 1, 1)
+    space.shading.light = "FLAT"
+    space.shading.color_type = "SINGLE"
+    space.shading.single_color = (0, 0, 0)
+    # space.shading.show_xray = True
+    # space.shading.show_xray_wireframe = True
     if is_solid:
-        space.shading.type = 'SOLID'
+        space.shading.type = "SOLID"
     else:
-        space.shading.type = 'WIREFRAME'
+        space.shading.type = "WIREFRAME"
     with offscreen.bind():
         fb = gpu.state.active_framebuffer_get()
         fb.clear(color=(0.0, 0.0, 0.0, 0.0))
@@ -622,8 +738,9 @@ def render_blueprint(context, height, is_solid):
             area.regions[-1],
             view_matrix,
             projection_matrix,
-            do_color_management=False)
-        buffer = fb.read_color(0, 0, width, height, 4, 0, 'UBYTE')
+            do_color_management=False,
+        )
+        buffer = fb.read_color(0, 0, width, height, 4, 0, "UBYTE")
     offscreen.free()
     space.shading.type = state[7]
     space.overlay.show_floor = state[0]
@@ -631,12 +748,12 @@ def render_blueprint(context, height, is_solid):
     space.shading.background_type = state[2]
     space.shading.background_color = state[3]
     space.shading.light = state[4]
-    if state[5] != '':
+    if state[5] != "":
         space.shading.color_type = state[5]
     space.shading.single_color = state[6]
-    #space.shading.show_xray = state[8]
-    #space.shading.show_xray_wireframe = state[9]
-    
+    # space.shading.show_xray = state[8]
+    # space.shading.show_xray_wireframe = state[9]
+
     if image_name not in bpy.data.images:
         bpy.data.images.new(image_name, width, height)
     image = bpy.data.images[image_name]

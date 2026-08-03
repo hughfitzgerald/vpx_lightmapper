@@ -79,11 +79,15 @@ IID_IStorage = None  # unused placeholder, only ever passed through
 # CryptoAPI stand-in (MD2 only -- that's all this addon ever asks for)
 # ---------------------------------------------------------------------------
 
+
 class _HashObject:
     def __init__(self, alg):
         if alg != CALG_MD2:
-            raise NotImplementedError(f"vlm_ole_compat only implements MD2, not {alg!r}")
+            raise NotImplementedError(
+                f"vlm_ole_compat only implements MD2, not {alg!r}"
+            )
         from Crypto.Hash import MD2
+
         self._h = MD2.new()
 
     def CryptHashData(self, data):
@@ -119,8 +123,9 @@ def CryptAcquireContext(container, provider, prov_type, flags):
 # Structured Storage stand-in
 # ---------------------------------------------------------------------------
 
+
 class _Stream:
-    __slots__ = ("name", "data")
+    __slots__ = ("data", "name")
 
     def __init__(self, name):
         self.name = name
@@ -161,9 +166,13 @@ class _RootStorage(_Storage):
         write_compound_file(self, self._path)
 
 
-def StgCreateStorageEx(path, mode, fmt, reserved, riid, stg_options=None, reserved2=None):
+def StgCreateStorageEx(
+    path, mode, fmt, reserved, riid, stg_options=None, reserved2=None
+):
     if fmt != STGFMT_DOCFILE:
-        raise NotImplementedError("vlm_ole_compat only writes STGFMT_DOCFILE containers")
+        raise NotImplementedError(
+            "vlm_ole_compat only writes STGFMT_DOCFILE containers"
+        )
     return _RootStorage(path)
 
 
@@ -176,9 +185,11 @@ def StgCreateStorageEx(path, mode, fmt, reserved, riid, stg_options=None, reserv
 # ---------------------------------------------------------------------------
 
 SECTOR_SIZE = 512
-FAT_ENTRIES_PER_SECTOR = SECTOR_SIZE // 4          # 128
+FAT_ENTRIES_PER_SECTOR = SECTOR_SIZE // 4  # 128
 DIFAT_ENTRIES_IN_HEADER = 109
-DIFAT_ENTRIES_PER_SECTOR = FAT_ENTRIES_PER_SECTOR - 1  # 127 (last slot is chain pointer)
+DIFAT_ENTRIES_PER_SECTOR = (
+    FAT_ENTRIES_PER_SECTOR - 1
+)  # 127 (last slot is chain pointer)
 DIR_ENTRY_SIZE = 128
 DIR_ENTRIES_PER_SECTOR = SECTOR_SIZE // DIR_ENTRY_SIZE  # 4
 
@@ -197,7 +208,16 @@ BLACK = 1
 
 
 class _DirEntry:
-    __slots__ = ("name", "obj_type", "left", "right", "child", "start_sector", "size", "node")
+    __slots__ = (
+        "child",
+        "left",
+        "name",
+        "node",
+        "obj_type",
+        "right",
+        "size",
+        "start_sector",
+    )
 
     def __init__(self, name, obj_type, node):
         self.name = name
@@ -285,10 +305,10 @@ def _pack_dir_entry(e):
         e.left,
         e.right,
         e.child,
-        b"\x00" * 16,   # CLSID
-        0,              # state bits
-        0,              # creation time
-        0,              # modified time
+        b"\x00" * 16,  # CLSID
+        0,  # state bits
+        0,  # creation time
+        0,  # modified time
         e.start_sector,
         e.size,
     )
@@ -296,10 +316,10 @@ def _pack_dir_entry(e):
 
 MINI_SECTOR_SIZE = 64
 MINI_STREAM_CUTOFF_SIZE = 0x1000  # 4096, per [MS-CFB] 2.6.4 -- readers treat any
-                                   # other value as a defect and coerce it back to
-                                   # this, so it is NOT a configurable knob in
-                                   # practice (verified against olefile's own
-                                   # "Fixing the mini_stream_cutoff_size" clamp).
+# other value as a defect and coerce it back to
+# this, so it is NOT a configurable knob in
+# practice (verified against olefile's own
+# "Fixing the mini_stream_cutoff_size" clamp).
 MINI_FAT_ENTRIES_PER_SECTOR = SECTOR_SIZE // 4  # 128, same layout as regular FAT
 
 
@@ -309,8 +329,16 @@ def write_compound_file(root_storage, path):
     # Streams below the cutoff live in the mini stream (packed into 64-byte
     # mini-sectors, addressed via a separate MiniFAT); everything else is
     # stored as an ordinary chain of 512-byte sectors addressed via the FAT.
-    mini_entries = [e for e in entries if e.obj_type == STGTY_STREAM and 0 < len(e.node.data) < MINI_STREAM_CUTOFF_SIZE]
-    regular_entries = [e for e in entries if e.obj_type == STGTY_STREAM and len(e.node.data) >= MINI_STREAM_CUTOFF_SIZE]
+    mini_entries = [
+        e
+        for e in entries
+        if e.obj_type == STGTY_STREAM and 0 < len(e.node.data) < MINI_STREAM_CUTOFF_SIZE
+    ]
+    regular_entries = [
+        e
+        for e in entries
+        if e.obj_type == STGTY_STREAM and len(e.node.data) >= MINI_STREAM_CUTOFF_SIZE
+    ]
 
     # --- Build the mini stream blob + MiniFAT chains -----------------------
     ministream_blob = bytearray()
@@ -342,7 +370,7 @@ def write_compound_file(root_storage, path):
         padded = bytes(data) + b"\x00" * (n_sectors * SECTOR_SIZE - len(data))
         start = next_sector
         for i in range(n_sectors):
-            sector_chains.append(padded[i * SECTOR_SIZE:(i + 1) * SECTOR_SIZE])
+            sector_chains.append(padded[i * SECTOR_SIZE : (i + 1) * SECTOR_SIZE])
         next_sector += n_sectors
         return start, len(data)
 
@@ -363,28 +391,53 @@ def write_compound_file(root_storage, path):
     minifat_start = next_sector
     n_minifat_sectors = 0
     if minifat:
-        n_minifat_sectors = (len(minifat) + MINI_FAT_ENTRIES_PER_SECTOR - 1) // MINI_FAT_ENTRIES_PER_SECTOR
-        padded_minifat = minifat + [FREESECT] * (n_minifat_sectors * MINI_FAT_ENTRIES_PER_SECTOR - len(minifat))
+        n_minifat_sectors = (
+            len(minifat) + MINI_FAT_ENTRIES_PER_SECTOR - 1
+        ) // MINI_FAT_ENTRIES_PER_SECTOR
+        padded_minifat = minifat + [FREESECT] * (
+            n_minifat_sectors * MINI_FAT_ENTRIES_PER_SECTOR - len(minifat)
+        )
         for s in range(n_minifat_sectors):
-            chunk = padded_minifat[s * MINI_FAT_ENTRIES_PER_SECTOR:(s + 1) * MINI_FAT_ENTRIES_PER_SECTOR]
-            sector_chains.append(struct.pack(f"<{MINI_FAT_ENTRIES_PER_SECTOR}I", *chunk))
+            chunk = padded_minifat[
+                s * MINI_FAT_ENTRIES_PER_SECTOR : (s + 1) * MINI_FAT_ENTRIES_PER_SECTOR
+            ]
+            sector_chains.append(
+                struct.pack(f"<{MINI_FAT_ENTRIES_PER_SECTOR}I", *chunk)
+            )
         next_sector += n_minifat_sectors
 
     n_data_sectors = next_sector  # regular streams + ministream blob + minifat sectors
 
     # --- Lay out directory sectors ----------------------------------------
     dir_start = next_sector
-    n_dir_entries_padded = ((len(entries) + DIR_ENTRIES_PER_SECTOR - 1)
-                             // DIR_ENTRIES_PER_SECTOR) * DIR_ENTRIES_PER_SECTOR
+    n_dir_entries_padded = (
+        (len(entries) + DIR_ENTRIES_PER_SECTOR - 1) // DIR_ENTRIES_PER_SECTOR
+    ) * DIR_ENTRIES_PER_SECTOR
     packed_entries = [_pack_dir_entry(e) for e in entries]
     empty_entry = struct.pack(
-        "<64sHBBIII16sIQQIQ", b"\x00" * 64, 0, STGTY_INVALID, 0,
-        NOSTREAM, NOSTREAM, NOSTREAM, b"\x00" * 16, 0, 0, 0, 0, 0,
+        "<64sHBBIII16sIQQIQ",
+        b"\x00" * 64,
+        0,
+        STGTY_INVALID,
+        0,
+        NOSTREAM,
+        NOSTREAM,
+        NOSTREAM,
+        b"\x00" * 16,
+        0,
+        0,
+        0,
+        0,
+        0,
     )
     packed_entries += [empty_entry] * (n_dir_entries_padded - len(entries))
     n_dir_sectors = n_dir_entries_padded // DIR_ENTRIES_PER_SECTOR
     for s in range(n_dir_sectors):
-        chunk = b"".join(packed_entries[s * DIR_ENTRIES_PER_SECTOR:(s + 1) * DIR_ENTRIES_PER_SECTOR])
+        chunk = b"".join(
+            packed_entries[
+                s * DIR_ENTRIES_PER_SECTOR : (s + 1) * DIR_ENTRIES_PER_SECTOR
+            ]
+        )
         sector_chains.append(chunk)
     next_sector += n_dir_sectors
 
@@ -393,7 +446,11 @@ def write_compound_file(root_storage, path):
     # --- Figure out how many FAT / DIFAT sectors we need (fixed point) ----
     n_fat = 1
     while True:
-        n_difat = max(0, -(-(n_fat - DIFAT_ENTRIES_IN_HEADER) // DIFAT_ENTRIES_PER_SECTOR)) if n_fat > DIFAT_ENTRIES_IN_HEADER else 0
+        n_difat = (
+            max(0, -(-(n_fat - DIFAT_ENTRIES_IN_HEADER) // DIFAT_ENTRIES_PER_SECTOR))
+            if n_fat > DIFAT_ENTRIES_IN_HEADER
+            else 0
+        )
         total_sectors = n_pre_fat_sectors + n_fat + n_difat
         capacity = n_fat * FAT_ENTRIES_PER_SECTOR
         if capacity >= total_sectors:
@@ -435,7 +492,7 @@ def write_compound_file(root_storage, path):
 
     fat_sector_payloads = []
     for s in range(n_fat):
-        chunk = fat[s * FAT_ENTRIES_PER_SECTOR:(s + 1) * FAT_ENTRIES_PER_SECTOR]
+        chunk = fat[s * FAT_ENTRIES_PER_SECTOR : (s + 1) * FAT_ENTRIES_PER_SECTOR]
         fat_sector_payloads.append(struct.pack(f"<{FAT_ENTRIES_PER_SECTOR}I", *chunk))
 
     # --- Build DIFAT (header slots + overflow sectors) ---------------------
@@ -446,26 +503,31 @@ def write_compound_file(root_storage, path):
     overflow = fat_sector_locations[DIFAT_ENTRIES_IN_HEADER:]
     difat_sector_payloads = []
     for s in range(n_difat):
-        chunk = overflow[s * DIFAT_ENTRIES_PER_SECTOR:(s + 1) * DIFAT_ENTRIES_PER_SECTOR]
+        chunk = overflow[
+            s * DIFAT_ENTRIES_PER_SECTOR : (s + 1) * DIFAT_ENTRIES_PER_SECTOR
+        ]
         chunk += [FREESECT] * (DIFAT_ENTRIES_PER_SECTOR - len(chunk))
         next_ptr = (difat_start + s + 1) if s < n_difat - 1 else ENDOFCHAIN
-        difat_sector_payloads.append(struct.pack(f"<{DIFAT_ENTRIES_PER_SECTOR}I", *chunk) + struct.pack("<I", next_ptr))
+        difat_sector_payloads.append(
+            struct.pack(f"<{DIFAT_ENTRIES_PER_SECTOR}I", *chunk)
+            + struct.pack("<I", next_ptr)
+        )
 
     # --- Assemble header -----------------------------------------------
     header = struct.pack(
         "<8s16sHHHHH6sIIIIIIIII",
-        b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1",
-        b"\x00" * 16,           # CLSID
-        0x003E,                 # minor version
-        0x0003,                 # major version (512-byte sectors)
-        0xFFFE,                 # byte order
-        9,                       # sector shift -> 512
-        6,                       # mini sector shift -> 64 (unused, no minifat)
-        b"\x00" * 6,             # reserved
-        0,                       # number of directory sectors (must be 0 for v3)
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+        b"\x00" * 16,  # CLSID
+        0x003E,  # minor version
+        0x0003,  # major version (512-byte sectors)
+        0xFFFE,  # byte order
+        9,  # sector shift -> 512
+        6,  # mini sector shift -> 64 (unused, no minifat)
+        b"\x00" * 6,  # reserved
+        0,  # number of directory sectors (must be 0 for v3)
         n_fat,
         dir_start,
-        0,                       # transaction signature
+        0,  # transaction signature
         MINI_STREAM_CUTOFF_SIZE,
         (minifat_start if n_minifat_sectors else ENDOFCHAIN),
         n_minifat_sectors,
@@ -481,7 +543,5 @@ def write_compound_file(root_storage, path):
             f.write(sector_chains[i])
         for i in range(n_dir_sectors):
             f.write(sector_chains[n_data_sectors + i])
-        for payload in fat_sector_payloads:
-            f.write(payload)
-        for payload in difat_sector_payloads:
-            f.write(payload)
+        f.writelines(fat_sector_payloads)
+        f.writelines(difat_sector_payloads)
