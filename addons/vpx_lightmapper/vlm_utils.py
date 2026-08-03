@@ -44,6 +44,78 @@ def get_global_scale(context):
         return 0.01 * 2.69875 / 50 # Metric scale (imperial is performed by blender itself)
 
 
+def get_eevee_engine_id():
+    """Return whichever EEVEE render engine identifier is valid on this Blender build.
+    The internal id for the modern (post-4.1) Eevee has not stayed consistent across
+    Blender releases -- it has shown up as both 'BLENDER_EEVEE_NEXT' and 'BLENDER_EEVEE'
+    depending on version. Rather than guess from a hardcoded bpy.app.version cutoff (which
+    breaks as soon as Blender's naming changes again, as it did going into 5.x), ask the
+    running Blender what it actually registered and use that.
+    """
+    valid_ids = {item.identifier for item in bpy.types.RenderSettings.bl_rna.properties['engine'].enum_items}
+    for candidate in ('BLENDER_EEVEE_NEXT', 'BLENDER_EEVEE'):
+        if candidate in valid_ids:
+            return candidate
+    raise RuntimeError(f"No supported EEVEE render engine found on this Blender build (available: {sorted(valid_ids)})")
+
+
+def get_or_create_compositing_tree(scene):
+    """Return the given scene's compositor node tree, creating one if needed.
+
+    Blender 5.0 removed Scene.node_tree entirely -- the compositor tree became
+    its own reusable NodeTree datablock, assigned to a scene via
+    Scene.compositing_node_group -- and made Scene.use_nodes a no-op (PR#143578,
+    PR#143619). This works on both sides of that change: pre-5.0 Blender still
+    auto-creates scene.node_tree once use_nodes is set True; 5.0+ requires
+    explicitly creating and assigning a CompositorNodeTree ourselves.
+    """
+    if hasattr(scene, 'node_tree'):
+        scene.use_nodes = True
+        return scene.node_tree
+    if scene.compositing_node_group is None:
+        scene.compositing_node_group = bpy.data.node_groups.new(f'{scene.name} Compositing', 'CompositorNodeTree')
+    return scene.compositing_node_group
+
+
+def get_or_create_composite_output_node(tree):
+    """Create the compositor tree's terminal 'final output' node.
+
+    Blender 5.0 removed CompositorNodeComposite -- the tree's output is now a
+    NodeGroupOutput node instead, whose first input must be a Color-typed
+    interface socket (other inputs are ignored). Try the old node type first
+    (RuntimeError if it's not a registered type on this Blender, same as any
+    other removed node type) and fall back to the new mechanism.
+    """
+    try:
+        return tree.nodes.new("CompositorNodeComposite")
+    except RuntimeError:
+        if not any(s.in_out == 'OUTPUT' for s in tree.interface.items_tree):
+            tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
+        return tree.nodes.new("NodeGroupOutput")
+
+
+def set_node_option(node, prop_name, value, input_name=None):
+    """Set a node "option" that may be either a classic bpy property (older
+    Blender) or an input socket's default_value -- several compositor node
+    options were converted from properties to linkable single-value inputs
+    around Blender 4.4-5.0 (e.g. CompositorNodeDenoise.prefilter). Tries the
+    property first, falls back to a case-insensitive input-socket name
+    match, and logs rather than raising if neither is found, so a Blender
+    API change here doesn't take down an entire batch render over one
+    quality-tuning knob.
+    """
+    if hasattr(node, prop_name):
+        setattr(node, prop_name, value)
+        return True
+    search_name = (input_name or prop_name).lower()
+    for socket in node.inputs:
+        if socket.name.lower() == search_name and hasattr(socket, 'default_value'):
+            socket.default_value = value
+            return True
+    logger.warning(f"Could not set '{prop_name}' on node '{node.bl_idname}' (not a property or matching input on this Blender version) -- using the node's default instead")
+    return False
+
+
 def get_lm_threshold():
     ''' 
     The lightmap influence threshold used for pruning uinfluenced lightmap faces (Face 
@@ -109,11 +181,12 @@ def run_with_logger(op):
         logger.addHandler(stream_handler)
         return op()
     except Exception as e:
-        logger.error(e)
+        logger.exception(e)  # logs the full traceback, not just the message
         return {'CANCELLED'}
     finally:
         logger.removeHandler(file_handler)
         logger.removeHandler(stream_handler)
+        file_handler.close()
     
 
 # 3D tri area ABC is half the length of AB cross product AC 
@@ -451,25 +524,32 @@ def render_mask(context, width, height, target_image, view_matrix, projection_ma
             view_matrix,
             projection_matrix,
             do_color_management=False)
-        vertex_shader = '''
-            in vec2 position;
-            in vec2 uv;
-            out vec2 uvInterp;
-            void main() {
-                uvInterp = uv;
-                gl_Position = vec4(position, 0.0, 1.0);
-            }
-        '''
-        bw_fragment_shader = '''
-            uniform sampler2D image;
-            in vec2 uvInterp;
-            out vec4 FragColor;
-            void main() {
-                vec4 t = texture(image, uvInterp).rgba;
-                FragColor = vec4(0.0, 0.0, 0.0, 2.1 * t.r);
-            }
-        '''
-        bw_shader = gpu.types.GPUShader(vertex_shader, bw_fragment_shader)
+        vert_out = gpu.types.GPUStageInterfaceInfo("vlm_translucency_iface")
+        vert_out.smooth('VEC2', "uvInterp")
+
+        shader_info = gpu.types.GPUShaderCreateInfo()
+        shader_info.sampler(0, 'FLOAT_2D', "image")
+        shader_info.vertex_in(0, 'VEC2', "position")
+        shader_info.vertex_in(1, 'VEC2', "uv")
+        shader_info.vertex_out(vert_out)
+        shader_info.fragment_out(0, 'VEC4', "FragColor")
+        shader_info.vertex_source(
+            "void main()"
+            "{"
+            "  uvInterp = uv;"
+            "  gl_Position = vec4(position, 0.0, 1.0);"
+            "}"
+        )
+        shader_info.fragment_source(
+            "void main()"
+            "{"
+            "  vec4 t = texture(image, uvInterp);"
+            "  FragColor = vec4(0.0, 0.0, 0.0, 2.1 * t.r);"
+            "}"
+        )
+        bw_shader = gpu.shader.create_from_info(shader_info)
+        del vert_out
+        del shader_info
         bw_shader.bind()
         bw_shader.uniform_sampler("image", offscreen.texture_color)
         batch_for_shader(

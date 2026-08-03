@@ -15,6 +15,7 @@
 
 import bpy
 import os
+import sys
 import zlib
 import math
 import struct
@@ -28,10 +29,24 @@ logger = vlm_utils.logger
 
 # Dependencies which need a custom install (not included in the Blender install)
 import olefile
-import pythoncom
-import win32crypt
-import win32cryptcon
-from win32com import storagecon
+
+# .vpx files are OLE Structured Storage (Compound File Binary) containers.
+# On Windows we talk to the real COM services via pywin32, exactly as before.
+# On macOS/Linux there is no such COM service to wrap -- pywin32 itself only
+# ships Windows wheels -- so vlm_ole_compat provides a from-scratch, spec
+# validated (round-tripped through two independent CFB readers: olefile and
+# compoundfiles) pure-Python implementation exposing the same call surface,
+# imported under all four names this module uses below.
+if sys.platform == "win32":
+    import pythoncom
+    import win32crypt
+    import win32cryptcon
+    from win32com import storagecon
+else:
+    from . import vlm_ole_compat as pythoncom
+    from . import vlm_ole_compat as win32crypt
+    from . import vlm_ole_compat as win32cryptcon
+    from . import vlm_ole_compat as storagecon
 
 
 def export_name(object_name):

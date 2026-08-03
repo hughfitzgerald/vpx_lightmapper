@@ -487,15 +487,25 @@ def render_nestmap(context, selection, uv_bake_name, nestmap, nestmap_name, nest
             fb.clear(color=(0.0, 0.0, 0.0, 0.0))
         offscreen_normalmaps.append(offscreen_render)
         has_alpha.append(False)
-    render_vs = '''
-        in vec2 pos; 
-        out vec2 uv;
-        uniform vec2 src_size;
-        uniform vec2 dst_size;
-        uniform float ref_width;
-        uniform vec2 pos_ref;
-        uniform vec2 pos_dec;
-        uniform int rot;
+    vert_out = gpu.types.GPUStageInterfaceInfo("vlm_nestmap_render_iface")
+    vert_out.smooth('VEC2', "uv")
+
+    shader_info = gpu.types.GPUShaderCreateInfo()
+    shader_info.sampler(0, 'FLOAT_2D', "seam_mask")
+    shader_info.sampler(1, 'FLOAT_2D', "render_mask")
+    shader_info.sampler(2, 'FLOAT_2D', "render")
+    shader_info.push_constant('VEC2', "src_size")
+    shader_info.push_constant('VEC2', "dst_size")
+    shader_info.push_constant('FLOAT', "ref_width")
+    shader_info.push_constant('VEC2', "pos_ref")
+    shader_info.push_constant('VEC2', "pos_dec")
+    shader_info.push_constant('INT', "rot")
+    shader_info.push_constant('INT', "padding")
+    shader_info.push_constant('FLOAT', "hdr_scale")
+    shader_info.vertex_in(0, 'VEC2', "pos")
+    shader_info.vertex_out(vert_out)
+    shader_info.fragment_out(0, 'VEC4', "FragColor")
+    shader_info.vertex_source('''
         void main() {
             gl_Position = vec4(2 * pos - vec2(1.0), 0.0, 1.0);
             vec2 p = pos * dst_size - pos_dec;
@@ -508,16 +518,8 @@ def render_nestmap(context, selection, uv_bake_name, nestmap, nestmap_name, nest
             }
             uv = (pos_ref + p) / src_size;
         }
-        '''
-    render_fs = '''
-        in vec2 uv;
-        out vec4 FragColor;
-        uniform sampler2D seam_mask;
-        uniform sampler2D render_mask;
-        uniform sampler2D render;
-        uniform vec2 src_size;
-        uniform int padding;
-        uniform float hdr_scale;
+        ''')
+    shader_info.fragment_source('''
         void main() {
             if (uv.x < 0.0 || uv.x >= 1.0 || uv.y < 0.0 || uv.y >= 1.0)
                 FragColor = vec4(0.0);
@@ -568,30 +570,39 @@ def render_nestmap(context, selection, uv_bake_name, nestmap, nestmap_name, nest
                     FragColor = clamp(FragColor, vec4(0.), vec4(1000., 1000., 1000., 1000.));
                }
             }
-        }'''
-    render_shader = gpu.types.GPUShader(render_vs, render_fs)
+        }''')
+    render_shader = gpu.shader.create_from_info(shader_info)
+    del vert_out
+    del shader_info
     render_batch = batch_for_shader(render_shader, 'TRIS', { "pos": ((0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)) }, )
         
     # Offscreen surface where we render the seam fading mask for lightmaps
     offscreen_seams = None
-    seams_vs = '''
-        in vec2 pos; 
-        in vec4 col; 
-        uniform vec2 ofs; 
-        out vec4 colInterp; 
-        void main() 
-        {        
-            colInterp = col; 
-            gl_Position = vec4(2.0 * (pos + ofs) - vec2(1.0), 0.0, 1.0); 
-        }'''
-    seams_fs = '''
-        in vec4 colInterp; 
-        out vec4 FragColor; 
-        void main() 
-        { 
-            FragColor = colInterp; 
-        }'''
-    seams_shader = gpu.types.GPUShader(seams_vs, seams_fs)
+    vert_out = gpu.types.GPUStageInterfaceInfo("vlm_seams_iface")
+    vert_out.smooth('VEC4', "colInterp")
+
+    shader_info = gpu.types.GPUShaderCreateInfo()
+    shader_info.push_constant('VEC2', "ofs")
+    shader_info.vertex_in(0, 'VEC2', "pos")
+    shader_info.vertex_in(1, 'VEC4', "col")
+    shader_info.vertex_out(vert_out)
+    shader_info.fragment_out(0, 'VEC4', "FragColor")
+    shader_info.vertex_source(
+        "void main()"
+        "{"
+        "  colInterp = col;"
+        "  gl_Position = vec4(2.0 * (pos + ofs) - vec2(1.0), 0.0, 1.0);"
+        "}"
+    )
+    shader_info.fragment_source(
+        "void main()"
+        "{"
+        "  FragColor = colInterp;"
+        "}"
+    )
+    seams_shader = gpu.shader.create_from_info(shader_info)
+    del vert_out
+    del shader_info
 
     full_white_mask = bpy.data.images.new('Full White', 1, 1, alpha=False)
     full_white_mask.pixels = (1.0, 1.0, 1.0, 1.0)
@@ -839,9 +850,18 @@ def prepare_nesting(context, obj, padding, uv_nest_name, render_sizes, tex_w, te
 
     # Compute island masks by rendering masks then creating a simplified span view
     offscreen = None
-    vertex_shader = 'in vec2 pos; uniform vec2 ofs; void main() { gl_Position = vec4(2.0 * (pos + ofs) - vec2(1.0), 0.0, 1.0); }'
-    fragment_shader = 'out vec4 FragColor; void main() { FragColor = vec4(1.0); }'
-    shader_draw = gpu.types.GPUShader(vertex_shader, fragment_shader)
+    shader_info = gpu.types.GPUShaderCreateInfo()
+    shader_info.push_constant('VEC2', "ofs")
+    shader_info.vertex_in(0, 'VEC2', "pos")
+    shader_info.fragment_out(0, 'VEC4', "FragColor")
+    shader_info.vertex_source(
+        "void main() { gl_Position = vec4(2.0 * (pos + ofs) - vec2(1.0), 0.0, 1.0); }"
+    )
+    shader_info.fragment_source(
+        "void main() { FragColor = vec4(1.0); }"
+    )
+    shader_draw = gpu.shader.create_from_info(shader_info)
+    del shader_info
     gpu.state.blend_set('NONE')
     total_pix_count = 0
     for index, island in enumerate(islands, start=1):

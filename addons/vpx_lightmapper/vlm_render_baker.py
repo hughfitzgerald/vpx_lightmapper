@@ -299,7 +299,7 @@ def render_all_groups(op, context):
     render_col = bpy.data.collections.new('Render')
     scene.collection.children.link(indirect_col)
     scene.collection.children.link(render_col)
-    vlm_collections.find_layer_collection(scene.view_layers[0].layer_collection, indirect_col).indirect_only = True
+    vlm_collections.find_layer_collection(vlm_collections.get_synced_layer_collection_root(context, scene), indirect_col).indirect_only = True
     for obj in bake_col.all_objects:
         if not obj.vlmSettings.hide_from_others:
             indirect_col.objects.link(obj)
@@ -377,8 +377,9 @@ def render_all_groups(op, context):
             scene.view_layers[0].cycles.denoising_store_passes = True
             scene.render.use_file_extension = False
 
-            nodes = scene.node_tree.nodes
-            links = scene.node_tree.links
+            comp_tree = vlm_utils.get_or_create_compositing_tree(scene)
+            nodes = comp_tree.nodes
+            links = comp_tree.links
             nodes.clear()
             links.clear()
             rl = nodes.new("CompositorNodeRLayers")
@@ -441,7 +442,7 @@ def render_all_groups(op, context):
                     light.lightgroup = name.replace(".","_")
                     render_col.objects.link(light)
                 denoise = nodes.new("CompositorNodeDenoise")
-                denoise.prefilter = denoise_prefilter
+                vlm_utils.set_node_option(denoise, 'prefilter', denoise_prefilter, input_name='Prefilter')
                 denoise.location.x = 200
                 denoise.location.y = -(i-dec) * 200
                 links.new(rl.outputs['Denoising Normal'], denoise.inputs['Normal'])
@@ -583,9 +584,8 @@ def render_all_groups(op, context):
     # Create temp render scene for rendering object masks & influence map & denoising
 
     temp_denoise_scene = bpy.data.scenes.new(name="VLM.Tmp Denoise Scene")
-    temp_denoise_scene.use_nodes = True
     temp_denoise_scene.render.use_compositing = True
-    denoise_nodetree = temp_denoise_scene.node_tree
+    denoise_nodetree = vlm_utils.get_or_create_compositing_tree(temp_denoise_scene)
     denoise_nodes = denoise_nodetree.nodes
     denoise_links = denoise_nodetree.links
     denoise_nodes.clear()
@@ -596,7 +596,7 @@ def render_all_groups(op, context):
     denoise_albedo_map_node = denoise_nodes.new(type="CompositorNodeImage")
     denoise_albedo_map_node.location = (0, 600)
     denoise_node = denoise_nodes.new(type="CompositorNodeDenoise")
-    denoise_node.prefilter = denoise_prefilter
+    vlm_utils.set_node_option(denoise_node, 'prefilter', denoise_prefilter, input_name='Prefilter')
     denoise_node.location = (300, 0)
     denoise_viewer_node = denoise_nodes.new(type="CompositorNodeViewer")
     denoise_viewer_node.location = (600, 0)
@@ -618,10 +618,7 @@ def render_all_groups(op, context):
     mask_scene = bpy.data.scenes.new('VLM.Tmp Mask Scene')
     mask_scene.collection.objects.link(camera_object)
     mask_scene.camera = camera_object
-    if bpy.app.version < (4, 2, 0): 
-        mask_scene.render.engine = 'BLENDER_EEVEE'
-    else:
-        mask_scene.render.engine = 'BLENDER_EEVEE_NEXT'
+    mask_scene.render.engine = vlm_utils.get_eevee_engine_id()
     mask_scene.render.film_transparent = True
     mask_scene.render.pixel_aspect_x = context.scene.render.pixel_aspect_x
     mask_scene.render.image_settings.color_depth = '8'

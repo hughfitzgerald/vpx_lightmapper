@@ -64,14 +64,25 @@ else:
 logger = vlm_utils.logger
 
 # Only load submodules that have external dependencies if they are satisfied
-dependencies = (
-    # OLE lib: https://olefile.readthedocs.io/en/latest/Howto.html
-    vlm_dependencies.Dependency(module="olefile", package=None, name=None),
-    # Pillow image processing lib: https://pillow.readthedocs.io/en/stable/
-    vlm_dependencies.Dependency(module="PIL", package="Pillow", name="Pillow"),
-    # Win32 native lib: https://github.com/mhammond/pywin32
-    vlm_dependencies.Dependency(module="win32crypt", package="pywin32", name=None),
-)
+if sys.platform == "win32":
+    dependencies = (
+        # OLE lib: https://olefile.readthedocs.io/en/latest/Howto.html
+        vlm_dependencies.Dependency(module="olefile", package=None, name=None),
+        # Pillow image processing lib: https://pillow.readthedocs.io/en/stable/
+        vlm_dependencies.Dependency(module="PIL", package="Pillow", name="Pillow"),
+        # Win32 native lib: https://github.com/mhammond/pywin32
+        vlm_dependencies.Dependency(module="win32crypt", package="pywin32", name=None),
+    )
+else:
+    # No pywin32 outside Windows (it wraps actual Win32 COM services, there's
+    # nothing to install). vlm_export.py falls back to vlm_ole_compat, a
+    # pure-Python Structured Storage + MD2 implementation instead -- the MD2
+    # hash there is provided by pycryptodome.
+    dependencies = (
+        vlm_dependencies.Dependency(module="olefile", package=None, name=None),
+        vlm_dependencies.Dependency(module="PIL", package="Pillow", name="Pillow"),
+        vlm_dependencies.Dependency(module="Crypto", package="pycryptodome", name=None),
+    )
 dependencies_installed = vlm_dependencies.import_dependencies(dependencies)
 if dependencies_installed:
     if "biff_io" in locals():
@@ -521,7 +532,10 @@ class VLM_OT_batch_bake(Operator):
     def do_shutdown(self, context, result):
         if context.scene.vlmSettings.batch_shutdown:
             vlm_utils.run_with_logger(lambda : logger.info('\n>> Shutting down'))
-            os.system("shutdown /s /t 1")
+            if sys.platform == "win32":
+                os.system("shutdown /s /t 1")
+            else:
+                os.system("shutdown -h now")
         return result
     
     def spawn_console(self):

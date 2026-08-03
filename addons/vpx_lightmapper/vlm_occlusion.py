@@ -60,19 +60,19 @@ def select_occluded(op, context):
     scene.cycles.samples = 1
     scene.cycles.use_denoising = False
     scene.world = None #bpy.data.worlds["VPX.Env.Black"]
-    scene.use_nodes = True
     scene.view_layers[0].use_pass_combined = False
     scene.view_layers[0].use_pass_z = False
     scene.view_layers[0].use_pass_object_index = True
     
-    nodes = scene.node_tree.nodes
-    links = scene.node_tree.links
+    comp_tree = vlm_utils.get_or_create_compositing_tree(scene)
+    nodes = comp_tree.nodes
+    links = comp_tree.links
     nodes.clear()
     links.clear()
     rl = nodes.new("CompositorNodeRLayers")
     rl.scene = scene
     rl.location.x = -200
-    out = nodes.new("CompositorNodeComposite")
+    out = vlm_utils.get_or_create_composite_output_node(comp_tree)
     out.location.x = 200
     vn = nodes.new("CompositorNodeViewer")
     vn.location.x = 200

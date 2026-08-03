@@ -589,18 +589,32 @@ def build_influence_map(render_path, name, w, h):
         A global (maximum of all light groups) influence map as well as one per render group.
         The red channel is the brightness. The blue channel contains the maximum of all render channel for HDR level evaluation.
     """
-    vertex_shader = 'in vec2 position; in vec2 uv; in vec2 uv2; out vec2 uvInterp; out vec2 uvInterp2; void main() { uvInterp = uv; uvInterp2 = uv2; gl_Position = vec4(position, 0.0, 1.0); }'
-    bw_fragment_shader = '''
-        uniform sampler2D back;
-        uniform sampler2D image;
-        uniform float deltaU;
-        uniform float deltaV;
-        uniform float stacking;
-        uniform int nx;
-        uniform int ny;
-        in vec2 uvInterp;
-        in vec2 uvInterp2;
-        out vec4 FragColor;
+    vert_out = gpu.types.GPUStageInterfaceInfo("vlm_influence_iface")
+    vert_out.smooth('VEC2', "uvInterp")
+    vert_out.smooth('VEC2', "uvInterp2")
+
+    shader_info = gpu.types.GPUShaderCreateInfo()
+    shader_info.sampler(0, 'FLOAT_2D', "back")
+    shader_info.sampler(1, 'FLOAT_2D', "image")
+    shader_info.push_constant('FLOAT', "deltaU")
+    shader_info.push_constant('FLOAT', "deltaV")
+    shader_info.push_constant('FLOAT', "stacking")
+    shader_info.push_constant('INT', "nx")
+    shader_info.push_constant('INT', "ny")
+    shader_info.vertex_in(0, 'VEC2', "position")
+    shader_info.vertex_in(1, 'VEC2', "uv")
+    shader_info.vertex_in(2, 'VEC2', "uv2")
+    shader_info.vertex_out(vert_out)
+    shader_info.fragment_out(0, 'VEC4', "FragColor")
+    shader_info.vertex_source(
+        "void main()"
+        "{"
+        "  uvInterp = uv;"
+        "  uvInterp2 = uv2;"
+        "  gl_Position = vec4(position, 0.0, 1.0);"
+        "}"
+    )
+    shader_info.fragment_source('''
         void main() {
             vec3 t = stacking * texture(back, uvInterp2).rgb;
             for (int y=0; y<ny; y++) {
@@ -613,10 +627,12 @@ def build_influence_map(render_path, name, w, h):
             float m = max(max(t.r, t.g), t.b);
             FragColor = vec4(v, m, 0, 1.0);
         }
-    '''
+    ''')
     # Rescale with a max filter, convert to black and white, apply alpha, in a single pass per image on the GPU
     gpu.state.blend_set('NONE')
-    bw_shader = gpu.types.GPUShader(vertex_shader, bw_fragment_shader)
+    bw_shader = gpu.shader.create_from_info(shader_info)
+    del vert_out
+    del shader_info
     offscreen = gpu.types.GPUOffScreen(w, h, format='RGBA32F')
     offscreen2 = gpu.types.GPUOffScreen(w, h, format='RGBA32F')
     offscreen3 = gpu.types.GPUOffScreen(w, h, format='RGBA32F')

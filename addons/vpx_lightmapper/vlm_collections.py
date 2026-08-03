@@ -16,6 +16,32 @@
 import bpy
 
 
+def get_synced_layer_collection_root(context, scene):
+    """Return scene.view_layers[0].layer_collection.
+
+    Blender's API docs describe this as "readonly, never None", but a scene
+    created via bpy.data.scenes.new() and never made active in any window
+    can in practice have it come back None until Blender syncs that scene's
+    view layer. Blender's own bundled scripts (bl_previews_render.py) work
+    around this by briefly making the scene active; this does the same,
+    narrowly, only when needed, and always restores the original active
+    scene afterwards.
+    """
+    view_layer = scene.view_layers[0]
+    if view_layer.layer_collection is not None:
+        return view_layer.layer_collection
+    window = context.window
+    previous_scene = window.scene
+    window.scene = scene
+    try:
+        root = scene.view_layers[0].layer_collection
+    finally:
+        window.scene = previous_scene
+    if root is None:
+        raise RuntimeError(f"Unable to obtain a valid layer_collection for scene '{scene.name}'")
+    return root
+
+
 def find_layer_collection(root_layer_collection, col):
     found = None
     for sub in root_layer_collection.children:
