@@ -16,6 +16,7 @@
 import array
 import datetime
 import functools
+import glob
 import logging
 import logging.handlers
 import math
@@ -128,6 +129,51 @@ def set_node_option(node, prop_name, value, input_name=None):
         f"Could not set '{prop_name}' on node '{node.bl_idname}' (not a property or matching input on this Blender version) -- using the node's default instead"
     )
     return False
+
+
+def set_enum_option(target, prop_name, values, context=""):
+    """Set an enum property using the first value supported by this Blender build."""
+    if not hasattr(target, prop_name):
+        logger.warning(
+            f"Could not set enum '{prop_name}' on '{type(target).__name__}' (property is missing){': ' + context if context else ''}"
+        )
+        return None
+
+    candidate_values = [values] if isinstance(values, str) else list(values)
+    try:
+        enum_items = target.bl_rna.properties[prop_name].enum_items
+        valid_values = {item.identifier for item in enum_items}
+    except Exception:
+        valid_values = None
+
+    errors = []
+    for value in candidate_values:
+        if valid_values is not None and value not in valid_values:
+            continue
+        try:
+            setattr(target, prop_name, value)
+            return value
+        except Exception as ex:
+            errors.append(f"{value}: {ex}")
+            continue
+
+    if valid_values is not None:
+        for value in candidate_values:
+            if value in valid_values:
+                continue
+            try:
+                setattr(target, prop_name, value)
+                return value
+            except Exception as ex:
+                errors.append(f"{value}: {ex}")
+                continue
+
+    extra = f" (valid: {sorted(valid_values)})" if valid_values is not None else ""
+    error_tail = f"; errors: {errors}" if errors else ""
+    logger.warning(
+        f"Could not set enum '{prop_name}' to any of {candidate_values} on '{type(target).__name__}'{extra}{': ' + context if context else ''}{error_tail}"
+    )
+    return getattr(target, prop_name)
 
 
 def get_lm_threshold():
@@ -442,11 +488,12 @@ def get_packmap_bakepath(context, mat):
     bakepath = get_bakepath(context, type="RENDERS")
     if bakepath is None or render is None or light is None:
         return None
-    return (
+    path = (
         f"{bakepath}{light} - Group {render}.exr"
         if isinstance(render, int)
         else f"{bakepath}{light} - Bake - {render}.exr"
     )
+    return resolve_existing_render_path(path)
 
 
 def get_packmap_normalmappath(context, mat):
@@ -454,11 +501,50 @@ def get_packmap_normalmappath(context, mat):
     bakepath = get_bakepath(context, type="RENDERS")
     if bakepath is None or render is None:
         return None
-    return (
+    path = (
         f"{bakepath}NormalMap - Group {render}.exr"
         if isinstance(render, int)
         else f"{bakepath}NormalMap - Bake - {render}.exr"
     )
+    return resolve_existing_render_path(path)
+
+
+def resolve_existing_render_path(path):
+    """Resolve Blender frame-suffixed render output names to an existing file path.
+
+    Blender File Output node naming varies by version and format, e.g.
+    - foo.exr
+    - foo.exr0001
+    - foo.exr0001.exr
+    Return the first existing candidate (most recent if multiple), otherwise
+    the original path unchanged.
+    """
+    if not path:
+        return path
+
+    abs_path = bpy.path.abspath(path)
+    if os.path.exists(abs_path):
+        return path
+
+    root, ext = os.path.splitext(abs_path)
+    if ext.lower() != ".exr":
+        return path
+
+    candidates = []
+    candidates.extend(glob.glob(f"{abs_path}[0-9][0-9][0-9][0-9]"))
+    candidates.extend(glob.glob(f"{abs_path}[0-9][0-9][0-9][0-9].exr"))
+    candidates.extend(glob.glob(f"{root}[0-9][0-9][0-9][0-9]{ext}"))
+
+    if not candidates:
+        return path
+
+    candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    resolved_abs = candidates[0]
+    resolved_rel = bpy.path.relpath(resolved_abs)
+    logger.warning(
+        f"Resolved missing render path '{path}' to existing file '{resolved_rel}'"
+    )
+    return resolved_rel
 
 
 def set_selected_and_active(context, obj):
@@ -498,6 +584,52 @@ def get_image_or_black(path, black_is_none=False):
             black_image = bpy.data.images.new("VLM.NoTex", 1, 1)
             black_image.generated_type = "BLANK"
         return ("black", black_image)
+
+
+def log_missing_file_images(max_items=20):
+    """Log FILE-sourced images that have an empty or missing filepath.
+
+    Cycles reports these as generic "Image file  does not exist" warnings,
+    so emit a precise list once before render to make troubleshooting easier.
+    """
+    missing = []
+    packed_without_path = []
+    for image in bpy.data.images:
+        if image.source != "FILE":
+            continue
+        has_packed_data = getattr(image, "packed_file", None) is not None
+        path = (
+            image.filepath_from_user()
+            if hasattr(image, "filepath_from_user")
+            else image.filepath
+        )
+        if not path:
+            if has_packed_data:
+                packed_without_path.append(image.name)
+            else:
+                missing.append((image.name, "<empty>", "empty path"))
+            continue
+        abs_path = bpy.path.abspath(path)
+        if not os.path.exists(abs_path) and not has_packed_data:
+            missing.append((image.name, path, "missing file"))
+
+    if packed_without_path:
+        logger.info(
+            f"Detected {len(packed_without_path)} packed image datablock(s) with empty file path (expected for embedded VPX textures)."
+        )
+
+    if not missing:
+        return
+
+    logger.warning(
+        f"Detected {len(missing)} image datablock(s) with empty/missing file paths. This is non-fatal but can render as black textures."
+    )
+    for name, path, reason in missing[:max_items]:
+        logger.warning(f". Missing image [{reason}]: {name} -> {path}")
+    if len(missing) > max_items:
+        logger.warning(
+            f". ... and {len(missing) - max_items} more missing images (truncated list)"
+        )
 
 
 def mkpath(path):

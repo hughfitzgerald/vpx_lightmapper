@@ -960,9 +960,24 @@ def render_nestmap(
             path_png = bpy.path.abspath(f"{base_filepath}.png")
             path_webp = bpy.path.abspath(f"{base_filepath}.webp")
         scene.render.image_settings.color_mode = "RGBA" if has_alpha[i] else "RGB"
-        scene.render.image_settings.file_format = "OPEN_EXR"
-        scene.render.image_settings.exr_codec = "DWAA"
-        scene.render.image_settings.color_depth = "16"
+        vlm_utils.set_enum_option(
+            scene.render.image_settings,
+            "file_format",
+            ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+            context="nestmap EXR format",
+        )
+        vlm_utils.set_enum_option(
+            scene.render.image_settings,
+            "exr_codec",
+            ("DWAA", "ZIP", "NONE"),
+            context="nestmap EXR codec",
+        )
+        vlm_utils.set_enum_option(
+            scene.render.image_settings,
+            "color_depth",
+            ("16", "32"),
+            context="nestmap EXR color depth",
+        )
         pack_image.save_render(path_exr, scene=scene)
         # Saving through save_render would save a linear PNG, not an sRGB one which is required by VPX
         pack_image.filepath_raw = path_png
@@ -1003,9 +1018,24 @@ def render_nestmap(
                 path_png = bpy.path.abspath(f"{base_filepath}.png")
                 path_webp = bpy.path.abspath(f"{base_filepath}.webp")
             scene.render.image_settings.color_mode = "RGB"
-            scene.render.image_settings.file_format = "OPEN_EXR"
-            scene.render.image_settings.exr_codec = "DWAA"
-            scene.render.image_settings.color_depth = "16"
+            vlm_utils.set_enum_option(
+                scene.render.image_settings,
+                "file_format",
+                ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+                context="normal nestmap EXR format",
+            )
+            vlm_utils.set_enum_option(
+                scene.render.image_settings,
+                "exr_codec",
+                ("DWAA", "ZIP", "NONE"),
+                context="normal nestmap EXR codec",
+            )
+            vlm_utils.set_enum_option(
+                scene.render.image_settings,
+                "color_depth",
+                ("16", "32"),
+                context="normal nestmap EXR color depth",
+            )
             pack_image.save_render(path_exr, scene=scene)
             # Saving through save_render would save a linear PNG, not an sRGB one which is required by VPX
             pack_image.filepath_raw = path_png

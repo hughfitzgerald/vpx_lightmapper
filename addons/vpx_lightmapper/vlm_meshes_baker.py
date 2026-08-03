@@ -775,7 +775,12 @@ def build_visibility_map(bake_name, bake_instance_mesh, n_render_groups, width, 
         )
         image.pixels = pixels
         image.filepath_raw = f"//{bake_name} - Visibility Map.exr"
-        image.file_format = "OPEN_EXR"
+        vlm_utils.set_enum_option(
+            image,
+            "file_format",
+            ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+            context="debug visibility map format",
+        )
         image.save()
         bpy.data.images.remove(image)
     return vmaps
@@ -885,7 +890,12 @@ def build_influence_map(render_path, name, w, h):
             image = bpy.data.images.new("debug", w, h, alpha=False, float_buffer=True)
             image.pixels = [v for v in imaps[id]]
             image.filepath_raw = f"{render_path}{name} - Influence Map - {id}.exr"
-            image.file_format = "OPEN_EXR"
+            vlm_utils.set_enum_option(
+                image,
+                "file_format",
+                ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+                context="debug per-light influence map format",
+            )
             image.save()
             bpy.data.images.remove(image)
         layers = (layers[1], layers[0])  # Swap layers
@@ -900,7 +910,12 @@ def build_influence_map(render_path, name, w, h):
         image = bpy.data.images.new("debug", w, h, alpha=False, float_buffer=True)
         image.pixels = [v for v in imaps["Global"]]
         image.filepath_raw = f"{render_path}{name} - Influence Map.exr"
-        image.file_format = "OPEN_EXR"
+        vlm_utils.set_enum_option(
+            image,
+            "file_format",
+            ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+            context="debug global influence map format",
+        )
         image.save()
         bpy.data.images.remove(image)
     return imaps

@@ -49,7 +49,7 @@ def get_light_influence_radius(light):
     if light.type == "LIGHT":
         emission_strength = 0
         has_emission = False
-        if light.data.use_nodes:
+        if getattr(light.data, "node_tree", None):
             for n in [
                 n
                 for n in light.data.node_tree.nodes
@@ -203,6 +203,115 @@ def check_min_render_size(scene):
     return True
 
 
+def get_node_socket(sockets, socket_name, fallback_index=0):
+    """Return a node socket by name, falling back to index for API compatibility."""
+    socket = sockets.get(socket_name)
+    if socket is not None:
+        return socket
+    if len(sockets) > fallback_index:
+        return sockets[fallback_index]
+    raise KeyError(
+        f"Socket '{socket_name}' not found and collection has no fallback index {fallback_index}"
+    )
+
+
+def get_output_file_slot(node, slot_name="Image"):
+    """Return the first writable file-output slot across Blender API variants."""
+    slot_collections = []
+    for attr_name in ("file_slots", "layer_slots", "slots"):
+        slots = getattr(node, attr_name, None)
+        if slots is not None:
+            slot_collections.append(slots)
+
+    for slots in slot_collections:
+        if len(slots) == 0 and hasattr(slots, "new"):
+            try:
+                slots.new(slot_name)
+            except TypeError:
+                # Some slot collections use a no-argument constructor.
+                slots.new()
+        if len(slots) > 0:
+            return slots[0]
+    return None
+
+
+def configure_output_file_slot(node, path):
+    """Configure output filename on File Output node for this Blender version."""
+    slot = get_output_file_slot(node)
+    if slot is not None:
+        if hasattr(slot, "path"):
+            slot.path = path
+        if hasattr(slot, "use_node_format"):
+            slot.use_node_format = True
+        return True
+    if hasattr(node, "file_name"):
+        node.file_name = path
+        return True
+    logger.warning(
+        f"Could not configure file output slot on node '{node.bl_idname}'. Render output filename may use Blender defaults."
+    )
+    return False
+
+
+def configure_output_file_directory(node, path):
+    """Configure output directory on File Output node for this Blender version."""
+    if hasattr(node, "base_path"):
+        node.base_path = path
+        return True
+    if hasattr(node, "directory"):
+        node.directory = path
+        return True
+    logger.warning(f"Could not configure output directory on node '{node.bl_idname}'.")
+    return False
+
+
+def supports_output_file_node_api(node):
+    """Return whether this Blender build exposes the APIs used by batch output."""
+    has_directory = hasattr(node, "base_path") or hasattr(node, "directory")
+    has_name_target = get_output_file_slot(node) is not None or hasattr(
+        node, "file_name"
+    )
+    if not has_directory or not has_name_target:
+        prop_ids = [p.identifier for p in node.bl_rna.properties if p.identifier]
+        logger.warning(
+            ". CompositorNodeOutputFile compatibility dump: "
+            f"has_directory={has_directory}, has_name_target={has_name_target}, "
+            f"properties={sorted(prop_ids)}"
+        )
+    return has_directory and has_name_target
+
+
+def ensure_render_file_exists(render_path, scene, render_step_label, recover=True):
+    """Ensure an expected render file exists; try saving Render Result as fallback."""
+    resolved = vlm_utils.resolve_existing_render_path(render_path)
+    if os.path.exists(bpy.path.abspath(resolved)):
+        return resolved
+
+    if not recover:
+        raise RuntimeError(
+            f"Expected render output file is missing after {render_step_label}: {render_path}"
+        )
+
+    render_result = bpy.data.images.get("Render Result")
+    if render_result is not None:
+        try:
+            render_result.save_render(bpy.path.abspath(render_path), scene=scene)
+            resolved = vlm_utils.resolve_existing_render_path(render_path)
+            if os.path.exists(bpy.path.abspath(resolved)):
+                logger.warning(
+                    f". Missing output after {render_step_label}; recovered by saving Render Result to {resolved}"
+                )
+                return resolved
+        except Exception as ex:
+            logger.warning(
+                f". Could not recover missing output after {render_step_label} by saving Render Result: {ex}"
+            )
+
+    raise RuntimeError(
+        f"Expected render output file is missing after {render_step_label}: {render_path}"
+    )
+
+
 def setup_light_scenario(scene, depsgraph, camera, scenario, group_mask, render_col):
     """Apply a light scenario for rendering, returning the previous state and a lambda to restore it"""
     name, is_lightmap, light_col, lights = scenario
@@ -304,6 +413,8 @@ def render_all_groups(op, context):
         op.report({"ERROR"}, "Bake camera is missing")
         return {"CANCELLED"}
 
+    vlm_utils.log_missing_file_images()
+
     start_time = time.time()
     bakepath = vlm_utils.get_bakepath(context, type="RENDERS")
     vlm_utils.mkpath(bakepath)
@@ -319,6 +430,7 @@ def render_all_groups(op, context):
     n_render_groups = vlm_utils.get_n_render_groups(context)
     light_scenarios = vlm_utils.get_lightings(context)
     bake_info_group = bpy.data.node_groups.get("VLM.BakeInfo")
+    batch_output_unreliable = False
 
     denoise_prefilter = context.scene.vlmSettings.denoise_prefilter
 
@@ -349,7 +461,8 @@ def render_all_groups(op, context):
     scene.view_settings.view_transform = "Raw"
     scene.view_settings.look = "None"
     scene.view_layers[0].use_pass_z = False
-    scene.use_nodes = False
+    if hasattr(scene, "node_tree"):
+        scene.use_nodes = False
 
     # Setup the scene with all the bake objects with indirect render influence
     indirect_col = bpy.data.collections.new("Indirect")
@@ -425,7 +538,9 @@ def render_all_groups(op, context):
         logger.info(
             f"\n. Processing batch render for group #{group_index + 1}/{n_render_groups}"
         )
-        if (
+        if batch_output_unreliable:
+            scenarios_to_process = None
+        elif (
             max_scenarios_in_batch <= 1
         ):  # do not use batch rendering if doing a single scenario since it would be less efficient due to the compositor denoising
             scenarios_to_process = None
@@ -459,11 +574,22 @@ def render_all_groups(op, context):
                                 scenario_influence = light_influence
                 if scenario_influence:
                     scenarios_to_process.append((scenario, scenario_influence))
+
+            # Blender compositor Output File node API changed significantly in 5.x.
+            # If required properties are missing, fall back to the legacy per-scenario render path.
+            if scenarios_to_process:
+                comp_tree = vlm_utils.get_or_create_compositing_tree(scene)
+                test_node = comp_tree.nodes.new("CompositorNodeOutputFile")
+                if not supports_output_file_node_api(test_node):
+                    logger.warning(
+                        ". Batch light-pass rendering is unavailable on this Blender build (File Output node is missing expected slot/base_path APIs). Falling back to per-scenario rendering for compatibility."
+                    )
+                    scenarios_to_process = None
+                comp_tree.nodes.remove(test_node)
         while scenarios_to_process:
             prev_world = scene.world
             render_world = None
             n_scenarios = 0
-            scene.use_nodes = True
             scene.view_layers[0].cycles.denoising_store_passes = True
             scene.render.use_file_extension = False
 
@@ -556,15 +682,17 @@ def render_all_groups(op, context):
                 out = nodes.new("CompositorNodeOutputFile")
                 out.location.x = 600
                 out.location.y = -(i - dec) * 200
+                get_output_file_slot(out)
+                out_input = get_node_socket(out.inputs, "Image")
                 if is_lightmap:
-                    links.new(denoise.outputs["Image"], out.inputs["Image"])
+                    links.new(denoise.outputs["Image"], out_input)
                 else:
                     alpha = nodes.new("CompositorNodeSetAlpha")
                     alpha.location.x = 400
                     alpha.location.y = -(i - dec) * 200
                     links.new(denoise.outputs["Image"], alpha.inputs["Image"])
                     links.new(rl.outputs["Alpha"], alpha.inputs["Alpha"])
-                    links.new(alpha.outputs["Image"], out.inputs["Image"])
+                    links.new(alpha.outputs["Image"], out_input)
                 batch.append(
                     (scenario, denoise, out, initial_state, scenario_influence)
                 )
@@ -598,13 +726,27 @@ def render_all_groups(op, context):
                 links.new(
                     rl.outputs[f"Combined_{name.replace('.', '_')}"], denoise.inputs[0]
                 )
-                out.base_path = f"{bakepath}"
-                out.file_slots[0].path = f"{name} - Group {group_index}.exr"
-                out.file_slots[0].use_node_format = True
-                out.format.file_format = "OPEN_EXR"
+                configure_output_file_directory(out, f"{bakepath}")
+                configure_output_file_slot(out, f"{name} - Group {group_index}.exr")
+                vlm_utils.set_enum_option(
+                    out.format,
+                    "file_format",
+                    ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+                    context="batch output file format",
+                )
                 out.format.color_mode = "RGB" if is_lightmap else "RGBA"
-                out.format.exr_codec = "ZIP"  # Lossless compression
-                out.format.color_depth = "16"
+                vlm_utils.set_enum_option(
+                    out.format,
+                    "exr_codec",
+                    ("ZIP", "DWAA", "NONE"),
+                    context="batch output EXR codec",
+                )  # Lossless compression on ZIP
+                vlm_utils.set_enum_option(
+                    out.format,
+                    "color_depth",
+                    ("16", "32"),
+                    context="batch output color depth",
+                )
                 logger.info(
                     f". Scenario {name} selected, render area: {scenario_influence}"
                 )
@@ -635,12 +777,39 @@ def render_all_groups(op, context):
 
             # Rename files since blender will append a render index number to the filename
             for file in os.listdir(bpy.path.abspath(f"{bakepath}")):
-                match = re.fullmatch(r"(.*exr)\d\d\d\d", file)
+                out_name = None
+                match = re.fullmatch(r"(.*\.exr)\d\d\d\d", file)
                 if match:
-                    outRenderFileName = bpy.path.abspath(f"{bakepath}{match[1]}")
+                    out_name = match[1]
+                else:
+                    match = re.fullmatch(r"(.*\.exr)\d\d\d\d\.exr", file)
+                    if match:
+                        out_name = match[1]
+                if out_name:
+                    outRenderFileName = bpy.path.abspath(f"{bakepath}{out_name}")
                     if os.path.exists(outRenderFileName):
                         os.remove(outRenderFileName)
                     os.rename(bpy.path.abspath(f"{bakepath}{file}"), outRenderFileName)
+
+            missing_batch_outputs = []
+            for scenario, denoise, out, initial_state, scenario_influence in batch:
+                name, is_lightmap, light_col, lights = scenario
+                try:
+                    ensure_render_file_exists(
+                        f"{bakepath}{name} - Group {group_index}.exr",
+                        scene,
+                        f"batch group {group_index} scenario {name}",
+                        recover=False,
+                    )
+                except RuntimeError:
+                    missing_batch_outputs.append(name)
+
+            if missing_batch_outputs:
+                logger.warning(
+                    f". Batch output node did not write {len(missing_batch_outputs)} file(s) for group #{group_index + 1}. Falling back to legacy per-scenario rendering for this and following groups. Missing examples: {missing_batch_outputs[:5]}"
+                )
+                batch_output_unreliable = True
+                scenarios_to_process = None
 
             for scenario, denoise, out, initial_state, scenario_influence in batch:
                 name, is_lightmap, light_col, lights = scenario
@@ -653,12 +822,16 @@ def render_all_groups(op, context):
                     bpy.ops.scene.view_layer_remove_lightgroup()
             nodes.clear()
             links.clear()
-            scene.use_nodes = False
+            if hasattr(scene, "node_tree"):
+                scene.use_nodes = False
             scene.world = prev_world
             scene.view_layers[0].cycles.denoising_store_passes = False
             scene.render.use_border = False
 
-            scenarios_to_process = remaining_scenarios
+            if scenarios_to_process is None:
+                scenarios_to_process = None
+            else:
+                scenarios_to_process = remaining_scenarios
 
         #########
         # Default rendering
@@ -687,15 +860,33 @@ def render_all_groups(op, context):
                 if state:
                     logger.info(msg)
                     scene.render.filepath = render_path
-                    scene.render.image_settings.file_format = "OPEN_EXR"
+                    vlm_utils.set_enum_option(
+                        scene.render.image_settings,
+                        "file_format",
+                        ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+                        context="legacy scenario render format",
+                    )
                     scene.render.image_settings.color_mode = (
                         "RGB" if is_lightmap else "RGBA"
                     )
-                    scene.render.image_settings.exr_codec = (
-                        "ZIP"  # Lossless compression
+                    vlm_utils.set_enum_option(
+                        scene.render.image_settings,
+                        "exr_codec",
+                        ("ZIP", "DWAA", "NONE"),
+                        context="legacy scenario EXR codec",
                     )
-                    scene.render.image_settings.color_depth = "16"
+                    vlm_utils.set_enum_option(
+                        scene.render.image_settings,
+                        "color_depth",
+                        ("16", "32"),
+                        context="legacy scenario color depth",
+                    )
                     bpy.ops.render.render(write_still=True, scene=scene.name)
+                    ensure_render_file_exists(
+                        render_path,
+                        scene,
+                        f"legacy group {group_index} scenario {scenario[0]}",
+                    )
                     restore_func(state)
                     logger.info("\n")
                     n_render_performed += 1
@@ -740,10 +931,25 @@ def render_all_groups(op, context):
     denoise_viewer_node.location = (600, 0)
     denoise_file_output_node = denoise_nodes.new(type="CompositorNodeOutputFile")
     denoise_file_output_node.location = (600, -300)
-    denoise_file_output_node.base_path = bpy.path.abspath("")
-    denoise_file_output_node.format.file_format = "OPEN_EXR"
-    denoise_file_output_node.format.exr_codec = "ZIP"
-    denoise_file_output_node.format.color_depth = "16"
+    configure_output_file_directory(denoise_file_output_node, bpy.path.abspath(""))
+    vlm_utils.set_enum_option(
+        denoise_file_output_node.format,
+        "file_format",
+        ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+        context="denoise output file format",
+    )
+    vlm_utils.set_enum_option(
+        denoise_file_output_node.format,
+        "exr_codec",
+        ("ZIP", "DWAA", "NONE"),
+        context="denoise output EXR codec",
+    )
+    vlm_utils.set_enum_option(
+        denoise_file_output_node.format,
+        "color_depth",
+        ("16", "32"),
+        context="denoise output color depth",
+    )
     denoise_links.new(denoise_image_node.outputs["Image"], denoise_node.inputs["Image"])
     denoise_links.new(
         denoise_node.outputs["Image"], denoise_viewer_node.inputs["Image"]
@@ -769,7 +975,8 @@ def render_all_groups(op, context):
     mask_scene.view_settings.view_transform = "Raw"
     mask_scene.view_settings.look = "None"
     mask_scene.world = None
-    mask_scene.use_nodes = False
+    if hasattr(mask_scene, "node_tree"):
+        mask_scene.use_nodes = False
 
     scene.view_settings.view_transform = "Raw"
     scene.view_settings.look = "None"
@@ -916,10 +1123,25 @@ def render_all_groups(op, context):
                     "Value"
                 ].default_value = 1.0
             scene.render.filepath = render_path_nm
-            scene.render.image_settings.file_format = "OPEN_EXR"
+            vlm_utils.set_enum_option(
+                scene.render.image_settings,
+                "file_format",
+                ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+                context="normal map bake format",
+            )
             scene.render.image_settings.color_mode = "RGB"
-            scene.render.image_settings.exr_codec = "ZIP"  # Lossless compression
-            scene.render.image_settings.color_depth = "16"
+            vlm_utils.set_enum_option(
+                scene.render.image_settings,
+                "exr_codec",
+                ("ZIP", "DWAA", "NONE"),
+                context="normal map bake EXR codec",
+            )  # Lossless compression on ZIP
+            vlm_utils.set_enum_option(
+                scene.render.image_settings,
+                "color_depth",
+                ("16", "32"),
+                context="normal map bake color depth",
+            )
             # context needs an active, linked, not hidden, mesh
             with context.temp_override(
                 scene=scene, active_object=dup, selected_objects=[dup]
@@ -966,10 +1188,25 @@ def render_all_groups(op, context):
             bake_info_group.nodes["IsDiffuse"].outputs["Value"].default_value = 1.0
 
         scene.render.filepath = render_path_diffuse
-        scene.render.image_settings.file_format = "OPEN_EXR"
+        vlm_utils.set_enum_option(
+            scene.render.image_settings,
+            "file_format",
+            ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+            context="diffuse bake format",
+        )
         scene.render.image_settings.color_mode = "RGB"
-        scene.render.image_settings.exr_codec = "ZIP"  # Lossless compression
-        scene.render.image_settings.color_depth = "16"
+        vlm_utils.set_enum_option(
+            scene.render.image_settings,
+            "exr_codec",
+            ("ZIP", "DWAA", "NONE"),
+            context="diffuse bake EXR codec",
+        )  # Lossless compression on ZIP
+        vlm_utils.set_enum_option(
+            scene.render.image_settings,
+            "color_depth",
+            ("16", "32"),
+            context="diffuse bake color depth",
+        )
 
         for mat in dup.data.materials:
             mat.node_tree.nodes.active = mat.node_tree.nodes.get("VLM_AlbedoImage")
@@ -1071,14 +1308,27 @@ def render_all_groups(op, context):
                 if state:
                     logger.info(msg)
                     scene.render.filepath = render_path
-                    scene.render.image_settings.file_format = "OPEN_EXR"
+                    vlm_utils.set_enum_option(
+                        scene.render.image_settings,
+                        "file_format",
+                        ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+                        context="uv bake scenario format",
+                    )
                     scene.render.image_settings.color_mode = (
                         "RGB" if is_lightmap else "RGBA"
                     )
-                    scene.render.image_settings.exr_codec = (
-                        "ZIP"  # Lossless compression
+                    vlm_utils.set_enum_option(
+                        scene.render.image_settings,
+                        "exr_codec",
+                        ("ZIP", "DWAA", "NONE"),
+                        context="uv bake scenario EXR codec",
                     )
-                    scene.render.image_settings.color_depth = "16"
+                    vlm_utils.set_enum_option(
+                        scene.render.image_settings,
+                        "color_depth",
+                        ("16", "32"),
+                        context="uv bake scenario color depth",
+                    )
                     # Bake texture (context needs an active, linked, not hidden, mesh)
                     with context.temp_override(
                         scene=scene, active_object=dup, selected_objects=[dup]
@@ -1106,11 +1356,13 @@ def render_all_groups(op, context):
                         denoise_normal_map_node.image = bake_img_normal
                         denoise_albedo_map_node.image = bake_img_albedo
 
-                        denoise_file_output_node.base_path = os.path.dirname(
-                            bpy.path.relpath(render_path_denoise)
+                        configure_output_file_directory(
+                            denoise_file_output_node,
+                            os.path.dirname(bpy.path.relpath(render_path_denoise)),
                         )
-                        denoise_file_output_node.file_slots[0].path = os.path.basename(
-                            bpy.path.relpath(render_path_denoise)
+                        configure_output_file_slot(
+                            denoise_file_output_node,
+                            os.path.basename(bpy.path.relpath(render_path_denoise)),
                         )
                         bpy.ops.render.render(use_viewport=False, write_still=False)
                         os.rename(
@@ -1148,10 +1400,25 @@ def render_all_groups(op, context):
                     dup2.data.materials.append(mat)
                     mask_scene.render.filepath = influence_path
                     mask_scene.collection.objects.link(dup2)
-                    mask_scene.render.image_settings.file_format = "OPEN_EXR"
+                    vlm_utils.set_enum_option(
+                        mask_scene.render.image_settings,
+                        "file_format",
+                        ("OPEN_EXR", "OPEN_EXR_MULTILAYER"),
+                        context="influence map format",
+                    )
                     mask_scene.render.image_settings.color_mode = "RGB"
-                    mask_scene.render.image_settings.exr_codec = "DWAA"
-                    mask_scene.render.image_settings.color_depth = "16"
+                    vlm_utils.set_enum_option(
+                        mask_scene.render.image_settings,
+                        "exr_codec",
+                        ("DWAA", "ZIP", "NONE"),
+                        context="influence map EXR codec",
+                    )
+                    vlm_utils.set_enum_option(
+                        mask_scene.render.image_settings,
+                        "color_depth",
+                        ("16", "32"),
+                        context="influence map color depth",
+                    )
                     bpy.ops.render.render(write_still=True, scene=mask_scene.name)
                     mask_scene.collection.objects.unlink(dup2)
                     mask_scene.render.image_settings.file_format = "PNG"

@@ -549,6 +549,7 @@ def read_vpx(op, context, filepath):
         # Read the textures
         opaque_images = [""]
         alpha_images = [""]
+        placeholder_images = []
         for index in range(n_images):
             image_data = biff_io.BIFF_reader(
                 ole.openstream(f"GameStg/Image{index}").read()
@@ -624,9 +625,21 @@ def read_vpx(op, context, filepath):
                         f"cannot load {vpx_name} initially imported from {path}"
                     )
                 image.pack(data=data, data_len=size)
-            image.source = "FILE"
+                image.source = "FILE"
+            else:
+                # Keep a generated placeholder when VPX texture payload is not
+                # decodable (e.g. unsupported BITS/BMP chunk), so Cycles does
+                # not repeatedly error on an empty FILE path.
+                image.source = "GENERATED"
+                image.generated_type = "BLANK"
+                image.generated_color = (0.0, 0.0, 0.0, 1.0)
+                placeholder_images.append(vpx_name)
         logger.info(f". Following images are fully opaque: {opaque_images}")
         logger.info(f". Following images have transparent pixels: {alpha_images}")
+        if placeholder_images:
+            logger.warning(
+                f". {len(placeholder_images)} VPX texture(s) could not be decoded from the source table and were replaced with black placeholders: {placeholder_images}"
+            )
 
         # Setup environment lighting
         env_image = f"VPX.Tex.{env_image.casefold()}"
