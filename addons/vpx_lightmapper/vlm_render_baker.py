@@ -461,6 +461,11 @@ def render_all_groups(op, context):
         )
 
     denoise_prefilter = context.scene.vlmSettings.denoise_prefilter
+    denoise_prefilter = {
+        "None": "NONE",
+        "Fast": "FAST",
+        "Accurate": "ACCURATE",
+    }.get(denoise_prefilter, denoise_prefilter)
 
     # Create temp render scene, using the user render settings setup
     scene = bpy.data.scenes.new("VLM.Tmp Render Scene")

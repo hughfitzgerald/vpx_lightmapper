@@ -118,8 +118,32 @@ def set_node_option(node, prop_name, value, input_name=None):
     quality-tuning knob.
     """
     if hasattr(node, prop_name):
-        setattr(node, prop_name, value)
-        return True
+        try:
+            setattr(node, prop_name, value)
+            return True
+        except Exception as ex:
+            # Enum properties can differ by identifier casing/name between Blender versions.
+            # Example: "Accurate" (UI label) vs "ACCURATE" (enum identifier).
+            if isinstance(value, str):
+                try:
+                    prop = node.bl_rna.properties[prop_name]
+                    enum_items = list(prop.enum_items)
+                    by_identifier = {
+                        item.identifier.lower(): item.identifier for item in enum_items
+                    }
+                    by_name = {
+                        item.name.lower(): item.identifier for item in enum_items
+                    }
+                    key = value.lower()
+                    mapped_value = by_identifier.get(key) or by_name.get(key)
+                    if mapped_value is not None:
+                        setattr(node, prop_name, mapped_value)
+                        return True
+                except Exception:
+                    pass
+            logger.warning(
+                f"Could not set '{prop_name}' on node '{node.bl_idname}' to '{value}': {ex}"
+            )
     search_name = (input_name or prop_name).lower()
     for socket in node.inputs:
         if socket.name.lower() == search_name and hasattr(socket, "default_value"):
