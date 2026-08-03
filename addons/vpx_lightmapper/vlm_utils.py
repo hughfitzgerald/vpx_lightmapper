@@ -527,10 +527,19 @@ def resolve_existing_render_path(path):
         return path
 
     root, ext = os.path.splitext(abs_path)
+    candidates = []
+    if os.path.exists(root):
+        candidates.append(root)
     if ext.lower() != ".exr":
+        if candidates:
+            resolved_abs = candidates[0]
+            resolved_rel = bpy.path.relpath(resolved_abs)
+            logger.warning(
+                f"Resolved missing render path '{path}' to existing file '{resolved_rel}'"
+            )
+            return resolved_rel
         return path
 
-    candidates = []
     candidates.extend(glob.glob(f"{abs_path}[0-9][0-9][0-9][0-9]"))
     candidates.extend(glob.glob(f"{abs_path}[0-9][0-9][0-9][0-9].exr"))
     candidates.extend(glob.glob(f"{root}[0-9][0-9][0-9][0-9]{ext}"))
@@ -545,6 +554,13 @@ def resolve_existing_render_path(path):
         f"Resolved missing render path '{path}' to existing file '{resolved_rel}'"
     )
     return resolved_rel
+
+
+def render_output_base_path(render_path):
+    """Return a Blender-safe base filepath for render output, without extension."""
+    abs_path = bpy.path.abspath(render_path)
+    root, ext = os.path.splitext(abs_path)
+    return bpy.path.relpath(root if ext else abs_path)
 
 
 def set_selected_and_active(context, obj):
@@ -586,8 +602,62 @@ def get_image_or_black(path, black_is_none=False):
         return ("black", black_image)
 
 
+def image_has_packed_data(image):
+    if getattr(image, "packed_file", None) is not None:
+        return True
+    packed_files = getattr(image, "packed_files", None)
+    if packed_files is None:
+        return False
+    try:
+        return len(packed_files) > 0
+    except TypeError:
+        return bool(packed_files)
+
+
+def is_path_based_image_source(image):
+    return image.source in {"FILE", "SEQUENCE", "MOVIE", "TILED"}
+
+
+def packed_image_has_decoded_data(image):
+    """Best-effort check that a packed image can provide usable pixel data."""
+    try:
+        if getattr(image, "has_data", False):
+            try:
+                _ = image.pixels[0]
+                return True
+            except Exception:
+                return False
+    except Exception:
+        pass
+
+    try:
+        width, height = image.size
+        if width <= 0 or height <= 0:
+            return False
+        _ = image.pixels[0]
+        return True
+    except Exception:
+        return False
+
+
+def get_missing_image_path_reason(image):
+    path = (
+        image.filepath_from_user()
+        if hasattr(image, "filepath_from_user")
+        else image.filepath
+    )
+    if not path or not str(path).strip():
+        return "<empty>", "empty path"
+    abs_path = bpy.path.abspath(path)
+    if os.path.isdir(abs_path):
+        return path, "path is a directory"
+    if not os.path.isfile(abs_path):
+        return path, "missing file"
+    return None, None
+
+
 def log_missing_file_images(max_items=20):
-    """Log FILE-sourced images that have an empty or missing filepath.
+    """Log path-based images that have an empty or missing filepath.
 
     Cycles reports these as generic "Image file  does not exist" warnings,
     so emit a precise list once before render to make troubleshooting easier.
@@ -595,23 +665,18 @@ def log_missing_file_images(max_items=20):
     missing = []
     packed_without_path = []
     for image in bpy.data.images:
-        if image.source != "FILE":
+        if not is_path_based_image_source(image):
             continue
-        has_packed_data = getattr(image, "packed_file", None) is not None
-        path = (
-            image.filepath_from_user()
-            if hasattr(image, "filepath_from_user")
-            else image.filepath
-        )
-        if not path:
+        has_packed_data = image_has_packed_data(image)
+        path, reason = get_missing_image_path_reason(image)
+        if reason == "empty path":
             if has_packed_data:
                 packed_without_path.append(image.name)
             else:
                 missing.append((image.name, "<empty>", "empty path"))
             continue
-        abs_path = bpy.path.abspath(path)
-        if not os.path.exists(abs_path) and not has_packed_data:
-            missing.append((image.name, path, "missing file"))
+        if reason and not has_packed_data:
+            missing.append((image.name, path, reason))
 
     if packed_without_path:
         logger.info(
@@ -630,6 +695,124 @@ def log_missing_file_images(max_items=20):
         logger.warning(
             f". ... and {len(missing) - max_items} more missing images (truncated list)"
         )
+
+
+def sanitize_missing_file_images(max_items=20, validate_packed=False):
+    """Convert missing path-based images to generated placeholders.
+
+    This avoids Cycles file-load failures during rendering for existing projects
+    where some VPX textures were imported as images but have no readable
+    external file and no packed payload.
+    """
+    converted = []
+    for image in bpy.data.images:
+        if not is_path_based_image_source(image):
+            continue
+        has_packed_data = image_has_packed_data(image)
+        path, reason = get_missing_image_path_reason(image)
+        if not reason:
+            continue
+
+        # Non-FILE sources (movie/sequence/udim) still rely on external paths at render time,
+        # so treat missing/empty paths as invalid even when some packed payload exists.
+        if image.source in {"SEQUENCE", "MOVIE", "TILED"}:
+            original_source = image.source
+            image.source = "GENERATED"
+            image.generated_type = "BLANK"
+            image.generated_color = (0.0, 0.0, 0.0, 1.0)
+            converted.append(
+                (
+                    image.name,
+                    path,
+                    f"{reason}; unsupported missing path for source={original_source}",
+                )
+            )
+            continue
+
+        if has_packed_data:
+            if not validate_packed:
+                continue
+            if packed_image_has_decoded_data(image):
+                continue
+            reason = f"{reason}; packed image has no decoded data"
+
+        if reason:
+            image.source = "GENERATED"
+            image.generated_type = "BLANK"
+            image.generated_color = (0.0, 0.0, 0.0, 1.0)
+            converted.append((image.name, path, reason))
+
+    if converted:
+        logger.warning(
+            f"Converted {len(converted)} missing path-based image(s) to generated placeholders to avoid Cycles load errors."
+        )
+        for name, path, reason in converted[:max_items]:
+            logger.warning(
+                f". Placeholder image: {name} (was FILE path: {path}; reason: {reason})"
+            )
+        if len(converted) > max_items:
+            logger.warning(
+                f". ... and {len(converted) - max_items} more converted images (truncated list)"
+            )
+    return len(converted)
+
+
+def _iter_node_trees_with_owner():
+    for material in bpy.data.materials:
+        if getattr(material, "use_nodes", False) and getattr(
+            material, "node_tree", None
+        ):
+            yield f"Material:{material.name}", material.node_tree
+    for world in bpy.data.worlds:
+        if getattr(world, "use_nodes", False) and getattr(world, "node_tree", None):
+            yield f"World:{world.name}", world.node_tree
+    for light in bpy.data.lights:
+        if getattr(light, "use_nodes", False) and getattr(light, "node_tree", None):
+            yield f"Light:{light.name}", light.node_tree
+    for node_group in bpy.data.node_groups:
+        if getattr(node_group, "nodes", None) is not None:
+            yield f"NodeGroup:{node_group.name}", node_group
+
+
+def sanitize_unassigned_image_nodes(max_items=20):
+    """Assign a black placeholder image to image-capable nodes with no image set."""
+    black_image = bpy.data.images.get("VLM.NoTex")
+    if black_image is None:
+        black_image = bpy.data.images.new("VLM.NoTex", 1, 1)
+        black_image.generated_type = "BLANK"
+        black_image.generated_color = (0.0, 0.0, 0.0, 1.0)
+
+    fixed_nodes = []
+    for owner_name, node_tree in _iter_node_trees_with_owner():
+        for node in node_tree.nodes:
+            if not hasattr(node, "image"):
+                continue
+            try:
+                image = node.image
+            except Exception:
+                continue
+            if image is None:
+                try:
+                    node.image = black_image
+                    fixed_nodes.append(
+                        (owner_name, node.name, getattr(node, "bl_idname", "<unknown>"))
+                    )
+                except Exception:
+                    continue
+
+    if fixed_nodes:
+        logger.warning(
+            f"Assigned placeholder image to {len(fixed_nodes)} unassigned image node(s) to avoid Cycles empty-path load errors."
+        )
+        for owner_name, node_name, node_type in fixed_nodes[:max_items]:
+            logger.warning(
+                f". Placeholder node image: {owner_name} / {node_name} ({node_type})"
+            )
+        if len(fixed_nodes) > max_items:
+            logger.warning(
+                f". ... and {len(fixed_nodes) - max_items} more unassigned nodes (truncated list)"
+            )
+    return len(fixed_nodes)
 
 
 def mkpath(path):

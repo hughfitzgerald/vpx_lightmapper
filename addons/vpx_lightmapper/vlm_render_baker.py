@@ -294,8 +294,10 @@ def ensure_render_file_exists(render_path, scene, render_step_label, recover=Tru
 
     render_result = bpy.data.images.get("Render Result")
     if render_result is not None:
+        abs_render_path = bpy.path.abspath(render_path)
+        os.makedirs(os.path.dirname(abs_render_path), exist_ok=True)
         try:
-            render_result.save_render(bpy.path.abspath(render_path), scene=scene)
+            render_result.save_render(abs_render_path, scene=scene)
             resolved = vlm_utils.resolve_existing_render_path(render_path)
             if os.path.exists(bpy.path.abspath(resolved)):
                 logger.warning(
@@ -305,6 +307,20 @@ def ensure_render_file_exists(render_path, scene, render_step_label, recover=Tru
         except Exception as ex:
             logger.warning(
                 f". Could not recover missing output after {render_step_label} by saving Render Result: {ex}"
+            )
+
+        # Some Blender builds reject save_render for Render Result in specific mode combinations.
+        try:
+            render_result.save(filepath=abs_render_path)
+            resolved = vlm_utils.resolve_existing_render_path(render_path)
+            if os.path.exists(bpy.path.abspath(resolved)):
+                logger.warning(
+                    f". Missing output after {render_step_label}; recovered by direct image save to {resolved}"
+                )
+                return resolved
+        except Exception as ex:
+            logger.warning(
+                f". Direct Render Result save also failed after {render_step_label}: {ex}"
             )
 
     raise RuntimeError(
@@ -413,6 +429,13 @@ def render_all_groups(op, context):
         op.report({"ERROR"}, "Bake camera is missing")
         return {"CANCELLED"}
 
+    vlm_utils.sanitize_unassigned_image_nodes()
+    logger.info(". VLM render compatibility patch active: missing-image sanitizer v2")
+    converted_missing_images = vlm_utils.sanitize_missing_file_images(
+        validate_packed=True
+    )
+    if converted_missing_images == 0:
+        logger.info(". No missing path-based images detected before render start")
     vlm_utils.log_missing_file_images()
 
     start_time = time.time()
@@ -431,6 +454,11 @@ def render_all_groups(op, context):
     light_scenarios = vlm_utils.get_lightings(context)
     bake_info_group = bpy.data.node_groups.get("VLM.BakeInfo")
     batch_output_unreliable = False
+    disable_batch_render = bpy.app.version >= (5, 2, 0)
+    if disable_batch_render:
+        logger.warning(
+            ". Batch light-pass rendering disabled on Blender 5.2+ for stability; using legacy per-scenario rendering."
+        )
 
     denoise_prefilter = context.scene.vlmSettings.denoise_prefilter
 
@@ -538,7 +566,7 @@ def render_all_groups(op, context):
         logger.info(
             f"\n. Processing batch render for group #{group_index + 1}/{n_render_groups}"
         )
-        if batch_output_unreliable:
+        if disable_batch_render or batch_output_unreliable:
             scenarios_to_process = None
         elif (
             max_scenarios_in_batch <= 1
@@ -772,6 +800,7 @@ def render_all_groups(op, context):
             else:
                 scene.render.use_border = False
 
+            vlm_utils.sanitize_missing_file_images()
             bpy.ops.render.render(write_still=False, scene=scene.name)
             n_render_performed += len(batch)
 
@@ -859,7 +888,10 @@ def render_all_groups(op, context):
                     msg = f"{msg}, remaining: {vlm_utils.format_time(remaining_render * elapsed_per_render)} for {remaining_render} renders"
                 if state:
                     logger.info(msg)
-                    scene.render.filepath = render_path
+                    abs_render_path = bpy.path.abspath(render_path)
+                    os.makedirs(os.path.dirname(abs_render_path), exist_ok=True)
+                    scene.render.filepath = abs_render_path
+                    scene.render.use_file_extension = False
                     vlm_utils.set_enum_option(
                         scene.render.image_settings,
                         "file_format",
@@ -881,7 +913,13 @@ def render_all_groups(op, context):
                         ("16", "32"),
                         context="legacy scenario color depth",
                     )
-                    bpy.ops.render.render(write_still=True, scene=scene.name)
+                    vlm_utils.sanitize_missing_file_images()
+                    render_result = bpy.ops.render.render(
+                        write_still=True, scene=scene.name
+                    )
+                    logger.info(
+                        f". Legacy render operator returned: {sorted(render_result) if isinstance(render_result, set) else render_result}"
+                    )
                     ensure_render_file_exists(
                         render_path,
                         scene,

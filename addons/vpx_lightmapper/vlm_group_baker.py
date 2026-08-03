@@ -82,6 +82,14 @@ def compute_render_groups(op, context):
 
     start_time = time.time()
     logger.info("\nEvaluating render groups")
+    vlm_utils.sanitize_unassigned_image_nodes()
+    converted_missing_images = vlm_utils.sanitize_missing_file_images(
+        validate_packed=True
+    )
+    if converted_missing_images > 0:
+        logger.warning(
+            f". Converted {converted_missing_images} image(s) before render-group evaluation to avoid Cycles load errors"
+        )
     opt_mask_size = 1024  # Height used for the object masks
     opt_force_render = False  # Force rendering even if cache is available
 
@@ -245,6 +253,14 @@ def render_group_masks(op, context):
     start_time = time.time()
     bakepath = vlm_utils.get_bakepath(context, type="RENDERS")
     vlm_utils.mkpath(bakepath)
+    vlm_utils.sanitize_unassigned_image_nodes()
+    converted_missing_images = vlm_utils.sanitize_missing_file_images(
+        validate_packed=True
+    )
+    if converted_missing_images > 0:
+        logger.warning(
+            f". Converted {converted_missing_images} image(s) before group-mask rendering to avoid Cycles load errors"
+        )
 
     # Create temp render scene, using the user render settings setup
     scene = bpy.data.scenes.new("VLM.Tmp Scene")
