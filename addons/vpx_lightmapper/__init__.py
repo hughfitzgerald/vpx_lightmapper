@@ -310,21 +310,21 @@ class VLM_Scene_props(PropertyGroup):
     denoise_prefilter: EnumProperty(
         items=[
             (
-                "NONE",
+                "None",
                 "None",
                 "No prefiltering, use when guiding passes are noise-free.",
                 "",
                 0,
             ),
             (
-                "FAST",
+                "Fast",
                 "Fast",
                 "Denoise image and guiding passes together. Improves quality when guiding passes are noisy using least amount of extra processing time.",
                 "",
                 1,
             ),
             (
-                "ACCURATE",
+                "Accurate",
                 "Accurate",
                 "Prefilter noisy guiding passes before denoising image. Improves quality when guiding passes are noisy using extra processing time.",
                 "",
@@ -332,7 +332,7 @@ class VLM_Scene_props(PropertyGroup):
             ),
         ],
         name="Denoise Prefilter",
-        default="ACCURATE",
+        default="Accurate",
     )
     # Active table informations
     table_file: StringProperty(name="Table", description="Table filename", default="")
