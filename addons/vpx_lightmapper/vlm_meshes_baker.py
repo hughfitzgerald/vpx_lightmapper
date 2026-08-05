@@ -272,14 +272,12 @@ def create_bake_meshes(op, context):
                             )
                 dup.modifiers.clear()
 
-            # FIXME Remove for Blender 4.1
-            if (
-                bpy.app.version < (4, 1, 0) and optimize_mesh
-            ):  # Remove custom normals since they will be lost during mesh optimization
-                dup.data.free_normals_split()
-                dup.data.use_auto_smooth = (
-                    False  # Don't use custom normals since we removed them
-                )
+            if optimize_mesh:  # Remove custom normals since they will be lost during mesh optimization
+                if bpy.app.version < (4, 1, 0):
+                    dup.data.free_normals_split()
+                    dup.data.use_auto_smooth = (
+                        False  # Don't use custom normals since we removed them
+                    )
                 with context.temp_override(active_object=dup, selected_objects=[dup]):
                     bpy.ops.mesh.customdata_custom_splitnormals_clear()
                     bpy.ops.object.shade_flat()
@@ -629,7 +627,7 @@ def create_bake_meshes(op, context):
             )
             bake_instance = bpy.data.objects.new(obj_name, bake_mesh.copy())
             # Remove face shading (lightmap are not made to be shaded and the pruning process breaks the shading)
-            if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
+            if bpy.app.version < (4, 1, 0):
                 bake_instance.data.free_normals_split()
                 bake_instance.data.use_auto_smooth = (
                     False  # Don't use custom normals since we removed them
@@ -637,6 +635,7 @@ def create_bake_meshes(op, context):
             with context.temp_override(
                 active_object=bake_instance, selected_objects=[bake_instance]
             ):
+                bpy.ops.mesh.customdata_custom_splitnormals_clear()
                 bpy.ops.object.shade_flat()
             n_faces = len(bake_instance.data.polygons)
             adapt_materials(bake_instance.data, light_name, is_lightmap)

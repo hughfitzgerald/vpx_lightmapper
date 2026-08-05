@@ -256,14 +256,21 @@ def get_render_size(context):
 
 
 def get_render_proj_ar(context):
-    opt_render_width, opt_render_height = get_render_size(context)
+    render_size = get_render_size(context)
+    if render_size is None:
+        return None
+    opt_render_width, opt_render_height = render_size
     return opt_render_width / opt_render_height
 
 
 def update_render_size(op, context):
     context.scene.render.pixel_aspect_x = 1
     context.scene.render.pixel_aspect_y = 1
-    opt_render_width, opt_render_height = get_render_size(context)
+    render_size = get_render_size(context)
+    if render_size is None:
+        # No camera yet (e.g. scene not set up/imported yet): nothing to size the render to
+        return
+    opt_render_width, opt_render_height = render_size
     context.scene.render.resolution_x = opt_render_width
     context.scene.render.resolution_y = opt_render_height
 
@@ -482,16 +489,36 @@ def pop_render_settings(state):
 
 
 def apply_split_normals(me):
-    # Write the blender internal smoothing as custom split vertex normals
-    if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
+    # Write the blender internal smoothing (computed from use_smooth flags/sharp edges) as explicit
+    # custom split (per loop) normals, then flatten the mesh so this custom data is what defines the
+    # shading from now on (independent of any later use_smooth/sharp edge changes).
+    cl_nors = array.array("f", [0.0] * (len(me.loops) * 3))
+    if bpy.app.version < (4, 1, 0):
+        # calc_normals_split()/loops[].normal were removed in 4.1, replaced by the always up to date
+        # corner_normals collection (see below)
         me.calc_normals_split()
-        cl_nors = array.array("f", [0.0] * (len(me.loops) * 3))
         me.loops.foreach_get("normal", cl_nors)
-        me.polygons.foreach_set("use_smooth", [False] * len(me.polygons))
-        nors_split_set = tuple(zip(*(iter(cl_nors),) * 3))
-        me.normals_split_custom_set(nors_split_set)
-        # Enable the use custom split normals data
-        me.use_auto_smooth = True
+    else:
+        me.corner_normals.foreach_get("vector", cl_nors)
+    me.polygons.foreach_set("use_smooth", [False] * len(me.polygons))
+    nors_split_set = tuple(zip(*(iter(cl_nors),) * 3))
+    set_custom_split_normals(me, nors_split_set)
+
+
+def set_custom_split_normals(mesh, normals):
+    """Apply custom per-loop split normals, compatible with both the pre and post 4.1 normals API
+    (use_auto_smooth was removed in Blender 4.1: custom split normals are used automatically whenever
+    present, there is nothing else to enable)."""
+    mesh.normals_split_custom_set(normals)
+    if bpy.app.version < (4, 1, 0):
+        mesh.use_auto_smooth = True
+
+
+def set_custom_split_normals_from_vertices(mesh, normals):
+    """Same as set_custom_split_normals but taking one normal per vertex instead of per loop."""
+    mesh.normals_split_custom_set_from_vertices(normals)
+    if bpy.app.version < (4, 1, 0):
+        mesh.use_auto_smooth = True
 
 
 def get_bakepath(context, type="ROOT"):

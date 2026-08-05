@@ -409,7 +409,7 @@ def create_curve(curve_name, points, cyclic, flat, global_scale, curve_resolutio
 
 
 def read_vpx(op, context, filepath):
-    logger.info("reading ", filepath)
+    logger.info(f"reading {filepath}")
 
     if not os.path.isfile(filepath):
         op.report({"WARNING"}, f"{filepath} does not exist")
@@ -915,9 +915,7 @@ def read_vpx(op, context, filepath):
                                     ).normalized()
                                     break
                         normals[loop_index] = n
-                if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
-                    mesh.use_auto_smooth = True
-                    mesh.normals_split_custom_set(normals)
+                vlm_utils.set_custom_split_normals(mesh, normals)
                 n_points = len(points)
                 # For wall height of 0, uv_pt2[1] == uv_pt1[1], resulting in degenerate UV generation
                 if uv_pt2[1] == uv_pt1[1]:
@@ -1440,9 +1438,9 @@ def read_vpx(op, context, filepath):
                     obj = context.view_layer.objects.active
                     scene_col.objects.unlink(obj)
                     mesh = obj.data
-                    if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
-                        mesh.use_auto_smooth = True
-                        mesh.normals_split_custom_set([(0, 0, 1) for i in mesh.loops])
+                    vlm_utils.set_custom_split_normals(
+                        mesh, [(0, 0, 1) for i in mesh.loops]
+                    )
                     uv_layer = mesh.uv_layers.active.data
                     for poly in mesh.polygons:
                         for loop_index in poly.loop_indices:
@@ -2461,9 +2459,7 @@ def read_vpx(op, context, filepath):
                     mesh.from_pydata(vertices, [], faces)
                     mesh.flip_normals()
                     mesh.validate()
-                    if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
-                        mesh.use_auto_smooth = True
-                        mesh.normals_split_custom_set_from_vertices(normals)
+                    vlm_utils.set_custom_split_normals_from_vertices(mesh, normals)
                     uv_layer = mesh.uv_layers.new()
                     for i in range(len(mesh.loops)):
                         uv_layer.data[i].uv = uvs[mesh.loops[i].vertex_index]
@@ -2499,8 +2495,6 @@ def read_vpx(op, context, filepath):
                     bm.free()
                     for p in mesh.polygons:
                         p.use_smooth = True
-                    if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
-                        mesh.use_auto_smooth = True
                     # mesh.calc_normals()
                     vlm_utils.apply_split_normals(mesh)
                     uv_layer = mesh.uv_layers.new().data
@@ -2655,9 +2649,7 @@ def read_vpx(op, context, filepath):
                 ]
                 faces = [tuple([idx for idx in range(len(points))])]
                 mesh.from_pydata(verts, [], faces)
-                if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
-                    mesh.use_auto_smooth = True
-                    mesh.normals_split_custom_set([(0, 0, 1) for i in mesh.loops])
+                vlm_utils.set_custom_split_normals(mesh, [(0, 0, 1) for i in mesh.loops])
                 uv_layer = mesh.uv_layers.new().data
                 for poly in mesh.polygons:
                     for loop_index in poly.loop_indices:
@@ -2998,9 +2990,7 @@ def read_vpx(op, context, filepath):
         ]
         pfmesh = bpy.data.meshes.new("VPX.Mesh.Playfield")
         pfmesh.from_pydata(vert, [], [(0, 1, 3, 2)])
-        if bpy.app.version < (4, 1, 0):  # FIXME Remove for Blender 4.1
-            pfmesh.use_auto_smooth = True
-            pfmesh.normals_split_custom_set([(0, 0, 1) for i in pfmesh.loops])
+        vlm_utils.set_custom_split_normals(pfmesh, [(0, 0, 1) for i in pfmesh.loops])
         uv_layer = pfmesh.uv_layers.new()
     _, playfield_obj = update_object(context, "Playfield", "", pfmesh, STATIC_COL)
     playfield_obj.location = (
