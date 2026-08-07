@@ -107,6 +107,42 @@ def get_or_create_composite_output_node(tree):
         return tree.nodes.new("NodeGroupOutput")
 
 
+def _resolve_enum_identifier(rna_struct, prop_name, value):
+    """Look up the enum identifier on `rna_struct.prop_name` that matches
+    `value` case-insensitively, by either identifier or UI name. Returns
+    None if the property isn't an enum or no match is found.
+    """
+    try:
+        prop = rna_struct.bl_rna.properties[prop_name]
+        enum_items = list(prop.enum_items)
+    except (KeyError, AttributeError):
+        return None
+    key = value.lower()
+    by_identifier = {item.identifier.lower(): item.identifier for item in enum_items}
+    by_name = {item.name.lower(): item.identifier for item in enum_items}
+    return by_identifier.get(key) or by_name.get(key)
+
+
+def _resolve_enum_from_error(ex, value):
+    """Some Blender 5.x node sockets (e.g. NodeSocketMenu, used for the
+    compositor Denoise node's "Prefilter" input) build their enum choices
+    dynamically per node instance, so they aren't discoverable up front via
+    bl_rna.properties[...].enum_items -- _resolve_enum_identifier() finds
+    nothing for them. But Blender's assignment error spells out the valid
+    identifiers, e.g. 'enum "FAST" not found in (\'None\', \'Fast\',
+    \'Accurate\')'. Parse those out and match `value` against them
+    case-insensitively.
+    """
+    match = re.search(r"not found in \(([^)]*)\)", str(ex))
+    if not match:
+        return None
+    candidates = [
+        item.strip().strip("'\"") for item in match.group(1).split(",") if item.strip()
+    ]
+    key = value.lower()
+    return next((c for c in candidates if c.lower() == key), None)
+
+
 def set_node_option(node, prop_name, value, input_name=None):
     """Set a node "option" that may be either a classic bpy property (older
     Blender) or an input socket's default_value -- several compositor node
@@ -126,16 +162,7 @@ def set_node_option(node, prop_name, value, input_name=None):
             # Example: "Accurate" (UI label) vs "ACCURATE" (enum identifier).
             if isinstance(value, str):
                 try:
-                    prop = node.bl_rna.properties[prop_name]
-                    enum_items = list(prop.enum_items)
-                    by_identifier = {
-                        item.identifier.lower(): item.identifier for item in enum_items
-                    }
-                    by_name = {
-                        item.name.lower(): item.identifier for item in enum_items
-                    }
-                    key = value.lower()
-                    mapped_value = by_identifier.get(key) or by_name.get(key)
+                    mapped_value = _resolve_enum_identifier(node, prop_name, value)
                     if mapped_value is not None:
                         setattr(node, prop_name, mapped_value)
                         return True
@@ -147,8 +174,37 @@ def set_node_option(node, prop_name, value, input_name=None):
     search_name = (input_name or prop_name).lower()
     for socket in node.inputs:
         if socket.name.lower() == search_name and hasattr(socket, "default_value"):
-            socket.default_value = value
-            return True
+            try:
+                socket.default_value = value
+                return True
+            except Exception as ex:
+                # As with node properties, enum-valued sockets (e.g. the
+                # "Prefilter" input replacing CompositorNodeDenoise.prefilter
+                # on Blender 5.x) may use different identifiers/casing than
+                # the value we were given (e.g. "Fast" vs "FAST").
+                if isinstance(value, str):
+                    mapped_value = None
+                    try:
+                        mapped_value = _resolve_enum_identifier(
+                            socket, "default_value", value
+                        )
+                    except Exception:
+                        pass
+                    if mapped_value is None:
+                        # Dynamic per-instance enums (NodeSocketMenu) aren't
+                        # visible via bl_rna -- fall back to parsing the
+                        # valid identifiers out of Blender's own error.
+                        mapped_value = _resolve_enum_from_error(ex, value)
+                    if mapped_value is not None:
+                        try:
+                            socket.default_value = mapped_value
+                            return True
+                        except Exception:
+                            pass
+                logger.warning(
+                    f"Could not set '{prop_name}' on node '{node.bl_idname}' input '{socket.name}' to '{value}': {ex}"
+                )
+                return False
     logger.warning(
         f"Could not set '{prop_name}' on node '{node.bl_idname}' (not a property or matching input on this Blender version) -- using the node's default instead"
     )
