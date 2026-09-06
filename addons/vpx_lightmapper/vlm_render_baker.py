@@ -216,7 +216,25 @@ def get_node_socket(sockets, socket_name, fallback_index=0):
 
 
 def get_output_file_slot(node, slot_name="Image"):
-    """Return the first writable file-output slot across Blender API variants."""
+    """Return the first writable file-output slot across Blender API variants,
+    creating one if the node doesn't have one yet.
+
+    Blender 5.x replaced CompositorNodeOutputFile's file_slots/layer_slots/slots
+    collections with a dynamic-socket file_output_items collection: creating an
+    item is what creates the node's real (linkable) input socket -- a fresh node
+    otherwise only exposes a placeholder NodeSocketVirtual, and linking into that
+    placeholder from Python produces a dead link (NodeLink.is_valid == False)
+    rather than extending it the way the node editor UI does when a wire is
+    dragged onto it. See get_output_file_input_socket() for the socket side of
+    this.
+
+    The node also defaults to Multi-Layer EXR media type, which packs every item
+    into ONE file as prefixed sub-channels (e.g. "Image.R" instead of "R").
+    Blender's own image loader can no longer read that back on this Blender
+    version (Image.source lost its MULTILAYER value in 5.0), so force IMAGE
+    media type, which makes each item save as its own ordinary flat file that
+    round-trips through bpy.data.images.load() correctly.
+    """
     slot_collections = []
     for attr_name in ("file_slots", "layer_slots", "slots"):
         slots = getattr(node, attr_name, None)
@@ -232,7 +250,29 @@ def get_output_file_slot(node, slot_name="Image"):
                 slots.new()
         if len(slots) > 0:
             return slots[0]
+
+    items = getattr(node, "file_output_items", None)
+    if items is not None:
+        if hasattr(node, "format") and hasattr(node.format, "media_type"):
+            node.format.media_type = "IMAGE"
+        if len(items) > 0:
+            return items[0]
+        return items.new(name=slot_name, socket_type="RGBA")
+
     return None
+
+
+def get_output_file_input_socket(node, slot_name="Image"):
+    """Return the linkable input socket for a File Output node's (only) slot,
+    creating the underlying slot/item first if needed. Use this instead of
+    indexing node.inputs directly -- on Blender 5.x the node starts with only a
+    non-linkable placeholder socket until get_output_file_slot() creates a real
+    one (see its docstring).
+    """
+    get_output_file_slot(node, slot_name)
+    if getattr(node, "file_output_items", None) is not None:
+        return node.inputs[0]  # the item get_output_file_slot() just ensured exists
+    return get_node_socket(node.inputs, slot_name)
 
 
 def configure_output_file_slot(node, path):
@@ -241,9 +281,19 @@ def configure_output_file_slot(node, path):
     if slot is not None:
         if hasattr(slot, "path"):
             slot.path = path
-        if hasattr(slot, "use_node_format"):
-            slot.use_node_format = True
-        return True
+            if hasattr(slot, "use_node_format"):
+                slot.use_node_format = True
+            return True
+        if hasattr(slot, "name"):
+            # Blender 5.x file_output_items (media_type=IMAGE, forced above in
+            # get_output_file_slot): the final filename is
+            # "{node.file_name}{item.name}{format extension}", so route the
+            # full requested filename through the item name and keep the
+            # node-level prefix empty to match it exactly.
+            if hasattr(node, "file_name"):
+                node.file_name = ""
+            slot.name = path
+            return True
     if hasattr(node, "file_name"):
         node.file_name = path
         return True
@@ -453,12 +503,14 @@ def render_all_groups(op, context):
     n_render_groups = vlm_utils.get_n_render_groups(context)
     light_scenarios = vlm_utils.get_lightings(context)
     bake_info_group = bpy.data.node_groups.get("VLM.BakeInfo")
+    # Whether batch rendering is usable is decided at runtime below via
+    # supports_output_file_node_api() (a cheap probe against a throwaway node)
+    # and, per group, by verifying the files it claims to have written are
+    # actually readable back (this flips batch_output_unreliable to True and
+    # falls back to legacy per-scenario rendering for the rest of the bake) --
+    # rather than by a hardcoded Blender version cutoff, which breaks as soon
+    # as a Blender build fixes or re-breaks the underlying compositor API.
     batch_output_unreliable = False
-    disable_batch_render = bpy.app.version >= (5, 2, 0)
-    if disable_batch_render:
-        logger.warning(
-            ". Batch light-pass rendering disabled on Blender 5.2+ for stability; using legacy per-scenario rendering."
-        )
 
     denoise_prefilter = context.scene.vlmSettings.denoise_prefilter
     denoise_prefilter = {
@@ -571,7 +623,7 @@ def render_all_groups(op, context):
         logger.info(
             f"\n. Processing batch render for group #{group_index + 1}/{n_render_groups}"
         )
-        if disable_batch_render or batch_output_unreliable:
+        if batch_output_unreliable:
             scenarios_to_process = None
         elif (
             max_scenarios_in_batch <= 1
@@ -625,6 +677,10 @@ def render_all_groups(op, context):
             n_scenarios = 0
             scene.view_layers[0].cycles.denoising_store_passes = True
             scene.render.use_file_extension = False
+            # Re-enable compositing for this batch pass -- a prior pass (or the
+            # legacy per-scenario path) may have turned it off, see the
+            # use_compositing = False cleanup below.
+            scene.render.use_compositing = True
 
             comp_tree = vlm_utils.get_or_create_compositing_tree(scene)
             nodes = comp_tree.nodes
@@ -715,8 +771,7 @@ def render_all_groups(op, context):
                 out = nodes.new("CompositorNodeOutputFile")
                 out.location.x = 600
                 out.location.y = -(i - dec) * 200
-                get_output_file_slot(out)
-                out_input = get_node_socket(out.inputs, "Image")
+                out_input = get_output_file_input_socket(out)
                 if is_lightmap:
                     links.new(denoise.outputs["Image"], out_input)
                 else:
@@ -857,7 +912,19 @@ def render_all_groups(op, context):
             nodes.clear()
             links.clear()
             if hasattr(scene, "node_tree"):
+                # Pre-5.0: this actually disables compositing.
                 scene.use_nodes = False
+            if hasattr(scene, "compositing_node_group"):
+                # Blender 5.0+: Scene.use_nodes became a no-op (compositing is
+                # now driven by whether a CompositorNodeTree is assigned via
+                # Scene.compositing_node_group, see get_or_create_compositing_tree()).
+                # Leaving the now-emptied group assigned still runs every
+                # subsequent render through a live-but-empty compositor, which
+                # yields a "Render Result" with no pixel data instead of the
+                # plain scene render -- so fully detach it here, matching the
+                # never-composited state the legacy per-scenario path expects.
+                scene.compositing_node_group = None
+            scene.render.use_compositing = False
             scene.world = prev_world
             scene.view_layers[0].cycles.denoising_store_passes = False
             scene.render.use_border = False
@@ -975,6 +1042,13 @@ def render_all_groups(op, context):
     denoise_file_output_node = denoise_nodes.new(type="CompositorNodeOutputFile")
     denoise_file_output_node.location = (600, -300)
     configure_output_file_directory(denoise_file_output_node, bpy.path.abspath(""))
+    # Must run before the format is configured below: on Blender 5.x this is
+    # what creates the node's (only) file_output_items entry and switches its
+    # media_type to IMAGE, which is what makes "OPEN_EXR" a settable
+    # file_format at all (a still-empty, default Multi-Layer EXR node only
+    # accepts 'OPEN_EXR_MULTILAYER', silently rejecting every candidate here
+    # otherwise and leaving file_format at Blender's true default of PNG).
+    denoise_file_output_socket = get_output_file_input_socket(denoise_file_output_node)
     vlm_utils.set_enum_option(
         denoise_file_output_node.format,
         "file_format",
@@ -997,7 +1071,10 @@ def render_all_groups(op, context):
     denoise_links.new(
         denoise_node.outputs["Image"], denoise_viewer_node.inputs["Image"]
     )
-    denoise_links.new(denoise_node.outputs["Image"], denoise_file_output_node.inputs[0])
+    denoise_links.new(
+        denoise_node.outputs["Image"],
+        denoise_file_output_socket,
+    )
     denoise_links.new(
         denoise_normal_map_node.outputs["Image"], denoise_node.inputs["Normal"]
     )
@@ -1408,9 +1485,22 @@ def render_all_groups(op, context):
                             os.path.basename(bpy.path.relpath(render_path_denoise)),
                         )
                         bpy.ops.render.render(use_viewport=False, write_still=False)
-                        os.rename(
-                            bpy.path.abspath(f"{render_path_denoise}0001.exr"),
-                            bpy.path.abspath(f"{render_path_denoise}.exr"),
+                        # Pre-5.0 Blender's file_slots API appends a frame-number
+                        # suffix even for this single-frame render; Blender 5.x's
+                        # file_output_items API (media_type=IMAGE, set by
+                        # configure_output_file_slot() above) writes the exact
+                        # requested name directly, with no suffix to rename away.
+                        numbered_path = bpy.path.abspath(f"{render_path_denoise}0001.exr")
+                        final_path = bpy.path.abspath(f"{render_path_denoise}.exr")
+                        if os.path.exists(numbered_path):
+                            if os.path.exists(final_path):
+                                os.remove(final_path)
+                            os.rename(numbered_path, final_path)
+                        ensure_render_file_exists(
+                            f"{render_path_denoise}.exr",
+                            temp_denoise_scene,
+                            f"UV bake denoise for '{obj.name}' scenario '{scenario[0]}'",
+                            recover=False,
                         )
 
                     restore_func(state)
