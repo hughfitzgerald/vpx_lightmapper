@@ -37,6 +37,7 @@ from .vlm_compat52 import (
     set_diffuse_color_pass_enabled,
 )
 from . import vlm_collections
+from . import vlm_influence_first
 from PIL import Image # External dependency
 
 logger = vlm_utils.logger
@@ -1155,6 +1156,9 @@ def render_all_groups(op, context):
     scene.view_settings.view_transform = 'Raw'
     scene.view_settings.look = 'None'
     if bake_info_group: bake_info_group.nodes['IsBake'].outputs["Value"].default_value = 2.0
+    # PR #46 (influence first, opt-in scene['vlm_influence_first']), ported onto the joined-bake loop of PR #54
+    vlm_influence_first.begin_run(context.scene)
+    vlm_influence_first.influence_first(scene, render_col, indirect_col, bake_col, light_scenarios, bakepath, mask_scene, mask_path, opt_mask_size, opt_mask_pad, opt_ar, opt_force_render)
 
     # ---- joined bakes of unwrapped objects ---------------------------------------------------------------------------
     # Every bpy.ops.object.bake call pays a fixed Cycles scene setup (~13-17 s on a 4K test table, even for a 128 px texture),
@@ -1756,7 +1760,7 @@ def render_all_groups(op, context):
             if not opt_force_render and os.path.exists(bpy.path.abspath(render_path)) and os.path.exists(bpy.path.abspath(influence_path)):
                 logger.info(f'{_progress(msg)} - Skipped since it is already rendered and cached')
                 n_existing += 1
-            elif not _part_influenced(scenario, part):
+            elif not _part_influenced(scenario, part) or vlm_influence_first.skip_pair(obj, scenario):
                 logger.info(f'{_progress(msg)} - Skipped (no influence)')
                 n_skipped += 1
             else:
@@ -1852,6 +1856,7 @@ def render_all_groups(op, context):
             if img.name in bpy.data.images:
                 bpy.data.images.remove(img)
     logger.info(f". Unwrapped bakes: {n_joined_bakes} joined bakes and {n_single_bakes} single bakes")
+    vlm_influence_first.end_run()
 
     if bake_info_group: bake_info_group.nodes['IsBake'].outputs["Value"].default_value = 0.0
     compositor_trees = []
