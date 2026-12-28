@@ -63,7 +63,7 @@ This add-on use the Blender console for all its output. You need to enable the c
 3. Select the downloaded file.
 4. This add-on requires external python dependencies that are likely not available with your default Blender installation. If so, it will show an 'install dependencies' button that you need to click before use. After installing the dependencies, Blender will not immediatly detect them: you will have to restart Blender.
 
-Depending on your security configuration, this additional dependency installation step may need to be performed from a Blender instance started with administrator rights. In this case, the installation process is somewhat more complex since you will need to install the add-on as administrator, then the dependencies, then close Blender and restart it from a normal account, and install the add-on again (the first time it was installed to your admin account, so it is not available from your normal acount, but the dependencies are installed system wide and will be available).
+The dependencies are installed in Blender's user `scripts/modules` folder, so administrator rights are not needed and they are kept when Blender is updated within the same version (for example from 5.3.0 to 5.3.1). After moving to a new Blender version (for example from 5.3 to 5.4), the button may show up again: just click it and restart Blender.
 
 ## Platform support
 

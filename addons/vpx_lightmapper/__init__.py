@@ -82,7 +82,7 @@ dependencies = (
     # OLE lib: https://olefile.readthedocs.io/en/latest/Howto.html
     vlm_dependencies.Dependency(module="olefile", package=None, name=None),
     # Pillow image processing lib: https://pillow.readthedocs.io/en/stable/
-    vlm_dependencies.Dependency(module="PIL", package="Pillow", name="Pillow"),
+    vlm_dependencies.Dependency(module="PIL", package="Pillow", name="Pillow", check="PIL.Image"),
 )
 dependencies_installed = vlm_dependencies.import_dependencies(dependencies)
 if dependencies_installed:
@@ -1947,8 +1947,8 @@ class VLM_PT_3D_warning_panel(bpy.types.Panel):
                  f"3. Open the details section of the add-on.",
                  f"4. Click on the \"{VLM_OT_install_dependencies.bl_label}\" button.",
                  f"   This will download and install the missing",
-                 f"   Python packages, if Blender has the required",
-                 f"   permissions. You will need to restart Blender."]
+                 f"   Python packages in your Blender user folder.",
+                 f"   You will need to restart Blender."]
         for line in lines:
             layout.label(text=line)
 
@@ -1973,8 +1973,8 @@ class VLM_PT_Props_warning_panel(bpy.types.Panel):
                  f"3. Open the details section of the add-on.",
                  f"4. Click on the \"{VLM_OT_install_dependencies.bl_label}\" button.",
                  f"   This will download and install the missing",
-                 f"   Python packages, if Blender has the required",
-                 f"   permissions. You will need to restart Blender."]
+                 f"   Python packages in your Blender user folder.",
+                 f"   You will need to restart Blender."]
         for line in lines:
             layout.label(text=line)
 
@@ -2179,8 +2179,8 @@ class VLM_OT_install_dependencies(bpy.types.Operator):
     bl_idname = "vlm.install_dependencies"
     bl_label = "Install dependencies"
     bl_description = ("Downloads and installs the required python packages for this add-on. "
-                      "Internet connection is required. Blender may have to be started with "
-                      "elevated permissions in order to install the package")
+                      "Internet connection is required. The packages are installed in your "
+                      "Blender user scripts folder")
     bl_options = {"REGISTER", "INTERNAL"}
 
     @classmethod

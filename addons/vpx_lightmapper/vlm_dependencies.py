@@ -34,7 +34,9 @@ https://github.com/robertguetzkow/blender-python-examples
 ***********************************************************************************************************************************
 """
 
-Dependency = namedtuple("Dependency", ["module", "package", "name"])
+# 'check' is an optional submodule that must also be importable for the dependency to be considered as installed. It allows
+# to detect a package whose compiled part does not match Blender's Python version (after a major Blender update).
+Dependency = namedtuple("Dependency", ["module", "package", "name", "check"], defaults=[None])
 
 def import_module(module_name, global_name=None, reload=True):
     """
@@ -76,6 +78,20 @@ def install_pip():
         os.environ.pop("PIP_REQ_TRACKER", None)
 
 
+def get_user_modules_path():
+    """
+    Returns Blender's per-user 'scripts/modules' folder, creating it if needed and making sure it can be imported from.
+    Blender adds this folder to sys.path at startup, but only if it already exists. Unlike the site-packages folder
+    inside the Blender installation, it is not wiped by a Blender update and does not need elevated permissions.
+    """
+    path = bpy.utils.user_resource('SCRIPTS', path="modules", create=True)
+    if not path:
+        raise ImportError("Could not create Blender's user scripts/modules folder")
+    if path not in sys.path:
+        sys.path.append(path)
+    return path
+
+
 def install_and_import_module(module_name, package_name=None, global_name=None):
     """
     Installs the package through pip and attempts to import the installed module.
@@ -104,25 +120,53 @@ def install_and_import_module(module_name, package_name=None, global_name=None):
     environ_copy = dict(os.environ)
     environ_copy["PYTHONNOUSERSITE"] = "1"
 
-    subprocess.run([sys.executable, "-m", "pip", "install", package_name], check=True, env=environ_copy)
+    # Install to the user scripts folder so that the packages survive Blender updates. --upgrade is needed for pip to
+    # replace a copy already present in the target folder (for example a broken or outdated one).
+    subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "--target", get_user_modules_path(), package_name],
+                   check=True, env=environ_copy)
+    importlib.invalidate_caches()
+
+    # Forget any previously loaded copy (for example a broken one that has just been replaced)
+    globals().pop(global_name, None)
+    for name in list(sys.modules):
+        if name == module_name or name.startswith(module_name + "."):
+            del sys.modules[name]
 
     # The installation succeeded, attempt to import the module again
     import_module(module_name, global_name)
 
 
+def import_dependency(dependency):
+    """
+    Import a dependency, including its 'check' submodule if there is one.
+    :raises: ImportError and ModuleNotFoundError
+    """
+    import_module(module_name=dependency.module, global_name=dependency.name)
+    if dependency.check:
+        # Plain import, not import_module: some modules (like PIL.Image) do not support being reloaded
+        importlib.import_module(dependency.check)
+
+
 def install_dependencies(dependencies):
     install_pip()
     for dependency in dependencies:
+        try:
+            import_dependency(dependency)
+            continue  # Already installed and working
+        except ImportError:
+            pass
         install_and_import_module(module_name=dependency.module,
                                   package_name=dependency.package,
                                   global_name=dependency.name)
+        import_dependency(dependency)
+
 
 def import_dependencies(dependencies):
     missing_deps = False
     for dependency in dependencies:
         try:
-            import_module(module_name=dependency.module, global_name=dependency.name)
-        except ModuleNotFoundError as err:
-            print(f"Missing dependency '{dependency.module}' (either it is not installed or you need to restart Blender)")
+            import_dependency(dependency)
+        except ImportError as err:
+            print(f"Missing dependency '{dependency.module}' (either it is not installed, it does not match Blender's Python version, or you need to restart Blender): {err}")
             missing_deps = True
     return not missing_deps
