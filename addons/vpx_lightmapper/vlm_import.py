@@ -328,7 +328,7 @@ def create_curve(curve_name, points, cyclic, flat, global_scale, curve_resolutio
 
 
 def read_vpx(op, context, filepath):
-    logger.info("reading ", filepath)
+    logger.info(f"Reading {filepath}")
 
     filepath = vlm_vpz.table_path(filepath)
     if not vlm_vpz.table_exists(filepath):

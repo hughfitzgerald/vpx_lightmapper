@@ -13,6 +13,7 @@
 #    You should have received a copy of the GNU General Public License
 #    along with this program.  If not, see <https://www.gnu.org/licenses/>
 
+import hashlib
 import bpy
 import os
 import zlib
@@ -33,6 +34,15 @@ logger = vlm_utils.logger
 def export_name(object_name):
     export_prefix = bpy.context.scene.vlmSettings.export_prefix
     return export_prefix + object_name.replace(".", "_").replace(" ", "_").replace("-", "_")
+
+
+def export_part_name(object_name):
+    """Name of an exported part. Visual Pinball limits names to 31 characters: longer ones are shortened, with a
+    hash of the full name to keep them unique, instead of being cut in the script only (parts would not be found)"""
+    name = export_name(object_name)
+    if len(name) > 31:
+        name = f'{name[:26]}_{hashlib.sha1(name.encode("utf-8")).hexdigest()[:4]}'
+    return name
 
 
 def elem_ref(name):
@@ -70,7 +80,7 @@ def push_map_array(name, parts):
     line_start = 0
     for i, obj in enumerate(parts):
         if i>0: code += ', '
-        part_name = elem_ref(export_name(obj.name))
+        part_name = elem_ref(export_part_name(obj.name))
         if len(code) + len(part_name) - line_start >= 1024: # VBS maximum line length is 2048
             code += "_\n\t"
             line_start = len(code)
@@ -428,7 +438,7 @@ def export_vpx(op, context):
         writer.write_tagged_string(b'IMAG', f'VLM.{export_prefix}Nestmap{obj.vlmSettings.bake_nestmap}')
         writer.write_tagged_string(b'NRMA', f'VLM.{export_prefix}Nestmap{obj.vlmSettings.bake_nestmap} - NM' if has_normalmap else '')
         writer.write_tagged_u32(b'SIDS', 4)
-        writer.write_tagged_wide_string(b'NAME', 'playfield_mesh' if obj == pfobj else export_name(obj.name))
+        writer.write_tagged_wide_string(b'NAME', 'playfield_mesh' if obj == pfobj else export_part_name(obj.name))
         if is_lightmap or (obj == pfobj):
             mat = ''
         elif col.vlmSettings.vpx_material != '':
