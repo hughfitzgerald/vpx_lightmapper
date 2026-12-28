@@ -65,6 +65,14 @@ This add-on use the Blender console for all its output. You need to enable the c
 
 The dependencies are installed in Blender's user `scripts/modules` folder, so administrator rights are not needed and they are kept when Blender is updated within the same version (for example from 5.3.0 to 5.3.1). After moving to a new Blender version (for example from 5.3 to 5.4), the button may show up again: just click it and restart Blender.
 
+## Table packs (.vpz)
+
+Visual Pinball 10.9 introduces [table packs](https://github.com/vpinball/vpinball/blob/master/docs/VPZ%20File%20Format.md): the table as a folder of standard files, or the same zipped as a `.vpz` file. Both can be used wherever a `.vpx` file is expected. To pick a folder, select the `manifest.json` file it contains.
+
+The table is exported in the format it was imported from: `table.vpx` gives `table - VLM.vpx`, `table.vpz` gives `table - VLM.vpz`, and the folder `table` gives the folder `table - VLM`, next to the Blender file. What is not modified by the bake is copied as is, and new files are written like Visual Pinball does, so that exports can be compared and versioned. Exporting again updates the folder, removing the parts, meshes, images... that are not used anymore.
+
+This format is still flagged as preliminary by Visual Pinball. If it changes, `tests/generate_vpz_fields.py` updates the list of supported properties from the Visual Pinball sources, and `tests/test_vpz_roundtrip.py` checks the result against existing packs.
+
 ## Platform support
 
 Windows, Linux and macOS are all supported, for import as well as export.

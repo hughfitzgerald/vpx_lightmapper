@@ -22,14 +22,12 @@ import re
 import itertools
 from . import biff_io
 from . import vlm_cfb
+from . import vlm_vpz
 from . import vlm_md2
 from . import vlm_utils
 from . import vlm_collections
 
 logger = vlm_utils.logger
-
-# Dependencies which need a custom install (not included in the Blender install)
-import olefile
 
 
 def export_name(object_name):
@@ -143,8 +141,8 @@ def export_vpx(op, context):
         return {'CANCELLED'}
 
     input_path = bpy.path.abspath(context.scene.vlmSettings.table_file)
-    if not os.path.isfile(input_path):
-        op.report({'ERROR'}, f'{input_path} does not exist')
+    if not vlm_vpz.table_exists(input_path):
+        op.report({'ERROR'}, f'{input_path} does not exist or is not a table')
         return {'CANCELLED'}
 
     bake_col = vlm_collections.get_collection(context.scene.collection, 'VLM.Bake', create=False)
@@ -165,13 +163,18 @@ def export_vpx(op, context):
     export_prefix = context.scene.vlmSettings.export_prefix
     light_col = vlm_collections.get_collection(context.scene.collection, 'VLM.Lights', create=False)
     global_scale = vlm_utils.get_global_scale(context)
-    output_path = bpy.path.abspath(f"//{os.path.splitext(bpy.path.basename(input_path))[0]} - VLM.vpx")
+    output_path = bpy.path.abspath(f"//{vlm_vpz.output_name(input_path)}")
     logger.info(f'\nExporting bake results to {bpy.path.basename(output_path)}')
 
-    src_storage = olefile.OleFileIO(input_path)
+    try:
+        if vlm_vpz.is_pack(input_path): vlm_vpz.check_output(output_path, input_path)
+        src_storage = vlm_vpz.open_table(input_path, assets=False)
+    except vlm_vpz.PackError as e:
+        op.report({'ERROR'}, str(e))
+        return {'CANCELLED'}
     version = biff_io.BIFF_reader(src_storage.openstream('GameStg/Version').read()).get_32()
     
-    dst_storage = vlm_cfb.create_writer(output_path)
+    dst_storage = vlm_vpz.create_writer(output_path, src_storage)
     dst_gamestg = dst_storage.create_storage("GameStg")
     dst_tableinfo = dst_storage.create_storage("TableInfo")
 
@@ -717,7 +720,9 @@ def export_vpx(op, context):
                     br.delete_bytes(len(code) + 4) # Remove the actual len-prepended code string
                     new_code = ""
                     in_old_arrays = 0
-                    for line in code.splitlines():
+                    # Not using splitlines since it also splits on characters like \x85, which are part of UTF-8 sequences
+                    code = code.replace('\r\n', '\n').replace('\r', '\n').removesuffix('\n')
+                    for line in code.split('\n'):
                         if f'\' VLM {export_prefix} Arrays - End' in line:
                             # End of old arrays: add new ones
                             new_code += get_script_arrays(bake_col, result_col)
@@ -852,7 +857,11 @@ def export_vpx(op, context):
 
     dst_stream = dst_gamestg.create_stream('MAC')
     dst_stream.write(data_hash.digest())
-    dst_storage.commit()
+    try:
+        dst_storage.commit()
+    except vlm_vpz.PackError as e:
+        op.report({'ERROR'}, str(e))
+        return {'CANCELLED'}
     dst_storage.close()
     src_storage.close()
 

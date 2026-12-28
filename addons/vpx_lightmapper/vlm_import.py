@@ -29,10 +29,10 @@ from . import biff_io
 from . import vlm_utils
 from . import vlm_collections
 from . import vlm_compat52
+from . import vlm_vpz
 
 # Dependencies which need a custom install (not included in the Blender install)
 from PIL import Image
-import olefile
 
 logger = vlm_utils.logger
 
@@ -330,8 +330,14 @@ def create_curve(curve_name, points, cyclic, flat, global_scale, curve_resolutio
 def read_vpx(op, context, filepath):
     logger.info("reading ", filepath)
 
-    if not os.path.isfile(filepath):
-        op.report({'WARNING'},f"{filepath} does not exist")
+    filepath = vlm_vpz.table_path(filepath)
+    if not vlm_vpz.table_exists(filepath):
+        op.report({'WARNING'},f"{filepath} does not exist or is not a table")
+        return {'CANCELLED'}
+    try:
+        source = vlm_vpz.open_table(filepath)
+    except vlm_vpz.PackError as e:
+        op.report({'ERROR'}, str(e))
         return {'CANCELLED'}
 
     scene_col = context.scene.collection
@@ -354,7 +360,7 @@ def read_vpx(op, context, filepath):
     vlm_utils.load_library()
     
     created_objects = []
-    with olefile.OleFileIO(filepath) as ole:
+    with source as ole:
         version = biff_io.BIFF_reader(ole.openstream('GameStg/Version').read()).get_32()
         if version <= 30:
             return {"FAILED"}

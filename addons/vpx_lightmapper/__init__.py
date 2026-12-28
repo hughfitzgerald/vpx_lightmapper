@@ -74,6 +74,14 @@ if "vlm_camera" in locals():
     importlib.reload(vlm_camera)
 else:
     from . import vlm_camera
+if "biff_io" in locals():
+    importlib.reload(biff_io)
+else:
+    from . import biff_io
+if "vlm_vpz" in locals():
+    importlib.reload(vlm_vpz)
+else:
+    from . import vlm_vpz
 
 logger = vlm_utils.logger
 
@@ -86,10 +94,6 @@ dependencies = (
 )
 dependencies_installed = vlm_dependencies.import_dependencies(dependencies)
 if dependencies_installed:
-    if "biff_io" in locals():
-        importlib.reload(biff_io)
-    else:
-        from . import biff_io
     if "vlm_import" in locals():
         importlib.reload(vlm_import)
     else:
@@ -314,7 +318,8 @@ class VLM_OT_new_from_vpx(Operator, ImportHelper):
     bl_description = "Start a new VPX lightmap project"
     bl_options = {"REGISTER", "UNDO"}
     filename_ext = ".vpx"
-    filter_glob: StringProperty(default="*.vpx", options={'HIDDEN'}, maxlen=255,)
+    # A pack may be a folder, which is picked through its manifest since the file browser only allows to pick files
+    filter_glob: StringProperty(default="*.vpx;*.vpz;manifest.json", options={'HIDDEN'}, maxlen=255,)
     
     @classmethod
     def poll(cls, context):
@@ -344,7 +349,7 @@ class VLM_OT_update(Operator):
     
     @classmethod
     def poll(cls, context):
-        return os.path.exists(bpy.path.abspath(context.scene.vlmSettings.table_file))
+        return vlm_vpz.table_exists(bpy.path.abspath(context.scene.vlmSettings.table_file))
 
     def execute(self, context):
         unit_update(self, context)
@@ -515,7 +520,7 @@ class VLM_OT_export_vpx(Operator):
     @classmethod
     def poll(cls, context):
         if context.blend_data.filepath == '': return False
-        if not os.path.isfile(bpy.path.abspath(context.scene.vlmSettings.table_file)): return False
+        if not vlm_vpz.table_exists(bpy.path.abspath(context.scene.vlmSettings.table_file)): return False
         if not vlm_collections.get_collection(context.scene.collection, 'VLM.Bake', create=False): return False
         result_col = vlm_collections.get_collection(context.scene.collection, 'VLM.Result', create=False)
         if not result_col: return False
@@ -533,7 +538,7 @@ class VLM_OT_export_vpx(Operator):
     def description(cls, context, properties):
         desc = "Export to an updated VPX table file"
         if context.blend_data.filepath == '': desc = desc + "\n\nFile must be saved first"
-        if not os.path.isfile(bpy.path.abspath(context.scene.vlmSettings.table_file)): desc = desc + "\n\nVPX template file must be defined first"
+        if not vlm_vpz.table_exists(bpy.path.abspath(context.scene.vlmSettings.table_file)): desc = desc + "\n\nVPX template file must be defined first"
         if not vlm_collections.get_collection(context.scene.collection, 'VLM.Bake', create=False): desc = desc + "\n\nVLM.Bake must be populated first"
         result_col = vlm_collections.get_collection(context.scene.collection, 'VLM.Result', create=False)
         if not result_col:
@@ -920,12 +925,10 @@ class VLM_OT_batch_bake(Operator):
             return False
         try:
             input_path = bpy.path.abspath(context.scene.vlmSettings.table_file)
-            if not os.path.isfile(input_path):
+            if not vlm_vpz.table_exists(input_path):
                 return False
-            expected = bpy.path.abspath(
-                f"//{os.path.splitext(bpy.path.basename(input_path))[0]} - VLM.vpx"
-            )
-            return os.path.isfile(expected) and os.path.getsize(expected) > 0
+            expected = bpy.path.abspath(f"//{vlm_vpz.output_name(input_path)}")
+            return vlm_vpz.table_exists(expected) and os.path.getsize(expected) > 0
         except (TypeError, ValueError, OSError):
             return False
 
@@ -1402,13 +1405,13 @@ class VLM_OT_select_table_file(Operator, ImportHelper):
     bl_label = "Select VPX table file"
     __doc__ = ""
 
-    filter_glob = StringProperty(
-        default="*.vpx", 
+    filter_glob: StringProperty(
+        default="*.vpx;*.vpz;manifest.json", 
         options={'HIDDEN'}
     )
 
     def execute(self, context):
-        context.scene.vlmSettings.table_file = vlm_compat52.safe_relpath(self.filepath)
+        context.scene.vlmSettings.table_file = vlm_compat52.safe_relpath(vlm_vpz.table_path(self.filepath))
         return {'FINISHED'} 
 
 
