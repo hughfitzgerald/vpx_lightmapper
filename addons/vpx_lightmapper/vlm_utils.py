@@ -128,8 +128,44 @@ def _write_diagnostic_line(text):
         pass
 
 
+def free_image_gpu(image):
+    """Free an image's GPU texture now (Image.gl_free in Blender 5.x; never raises)."""
+    for name in ('gl_free', 'gpu_free'):
+        fn = getattr(image, name, None)
+        if fn is not None:
+            try:
+                fn()
+            except Exception:
+                pass
+            return
+
+
+def release_gpu_memory():
+    """Let the GPU backend free what Python has released. On macOS (Metal) Blender frees GPU
+    textures and offscreens only at the end of a drawn frame, and a long batch operator draws
+    none, so every render loaded for an influence map or a nestmap stayed in memory (5-7 GB per
+    lighting scenario in Meshes, 240 GB in all). One window redraw ends a frame. No-op without a
+    window (background mode)."""
+    import gc
+    gc.collect()
+    try:
+        wm = bpy.context.window_manager
+        if wm is not None and wm.windows:
+            win = wm.windows[0]
+            with bpy.context.temp_override(window=win, screen=win.screen):
+                bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
+    except Exception as err:
+        logger.debug(f'release_gpu_memory: {err}')
+
+
 def _process_memory_mb():
-    """Return (process_working_set_mb, system_available_mb) on Windows."""
+    """Return (process_mb, system_available_mb): psutil where installed (any OS; on macOS the
+    resident size, which counts GPU memory on Apple Silicon), else the Windows API."""
+    try:
+        import psutil
+        return psutil.Process().memory_info().rss / (1024 * 1024), psutil.virtual_memory().available / (1024 * 1024)
+    except Exception:
+        pass
     try:
         class PROCESS_MEMORY_COUNTERS(ctypes.Structure):
             _fields_ = [

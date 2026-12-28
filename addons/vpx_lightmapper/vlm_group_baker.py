@@ -401,11 +401,50 @@ def compute_render_groups(op, context):
     logger.info(f"\n{len(object_masks)} render groups defined in {vlm_utils.format_time(time.time() - start_time)}.")
     bpy.data.scenes.remove(scene)
 
+    _invalidate_regrouped_renders(context, bake_col, bakepath, len(object_masks))
+
     # render hi-res mask for later nestmap rendering
     render_group_masks(op, context)
 
     return {'FINISHED'}
     
+
+def _invalidate_regrouped_renders(context, bake_col, mask_path, n_groups):
+    """Renders are cached per group index ('<scenario> - Group <i>.exr') and the Render step
+    skips any that exist. When the groups are recomputed with different members (parts added,
+    removed or switched to unwrapped bake), those files hold the old members: parts that moved
+    group got no pixels (missing flipper, backwall and wire ramps, Stars Hollow 15 Dec 2026).
+    Keep each group's members next to the masks and move the renders of every group whose
+    members changed to 'Stale Renders/<time>/', so Render makes them again."""
+    import json, glob, shutil, datetime as _dt
+    members = {str(i): [] for i in range(n_groups)}
+    for o in bake_col.all_objects:
+        g = o.vlmSettings.render_group
+        if g is not None and 0 <= g < n_groups:
+            members[str(g)].append(o.name)
+    for v in members.values():
+        v.sort()
+    path = bpy.path.abspath(f'{mask_path}Group Members.json')
+    try:
+        with open(path, encoding='utf-8') as f:
+            previous = json.load(f)
+    except (OSError, ValueError):
+        previous = None
+    if previous is not None:
+        changed = [k for k in set(previous) | set(members) if previous.get(k) != members.get(k)]
+        if changed:
+            render_path = bpy.path.abspath(vlm_utils.get_bakepath(context, type='RENDERS'))
+            stale = bpy.path.abspath(f"{vlm_utils.get_bakepath(context)}Stale Renders/{_dt.datetime.now():%Y%m%d-%H%M%S}/")
+            moved = 0
+            for k in sorted(changed, key=int):
+                for fp in glob.glob(f'{glob.escape(render_path)}* - Group {int(k)}.exr'):
+                    os.makedirs(stale, exist_ok=True)
+                    shutil.move(fp, stale)
+                    moved += 1
+            logger.info(f". Render groups changed members ({', '.join(sorted(changed, key=int))}): {moved} cached renders moved to {stale}")
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(members, f, indent=1)
+
 
 def render_group_masks(op, context):
     """Render render groups masks

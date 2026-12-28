@@ -510,6 +510,9 @@ def create_bake_meshes(op, context):
                 a = _buffer_to_np(buf, lm_stats).reshape(-1, 4)
                 inf_np[key] = (a[:, 0], a[:, 1])
         lm_stats['influence'] += time.time() - t0
+        vlm_utils.release_gpu_memory()
+        vlm_utils.set_diagnostic_stage(f'Meshes: lightmaps for {light_name}')
+        vlm_utils.diagnostic_snapshot(f'lm-{light_name}')
         logger.info(f'\nProcessing lightmaps for {light_name} [{i+1}/{len(light_scenarios)}]')
         for k, ((bake_col, bake_name, bake_mesh, transform, pivot_obj), lightmap_vmap) in enumerate(zip(bake_meshes, vmaps)):
             obj_name = f'LM.{light_name}.{bake_name}'
@@ -750,6 +753,7 @@ def build_influence_map(render_path, name, w, h):
             batch.draw(bw_shader)
         imaps[id] = offscreen3.texture_color.read()
         imaps[id].dimensions = w * h * 4
+        vlm_utils.free_image_gpu(image)   # its GPU texture (from_image) is not freed with the image on Metal until a frame ends
         bpy.data.images.remove(image)
         if False: # For debug purpose, save generated influence map
             logger.info(f'. Saving light influence map for {id} to {render_path}{name} - Influence Map - {id}.exr')
@@ -764,6 +768,7 @@ def build_influence_map(render_path, name, w, h):
     imaps['Global'].dimensions = w * h * 4
     for layer in layers:
         layer.free()
+    offscreen3.free()   # was never freed: one leaked per lighting scenario
     if False: # For debug purpose, save generated influence map
         logger.info(f'. Saving light influence map to {render_path}{name} - Influence Map.exr')
         image = bpy.data.images.new("debug", w, h, alpha=False, float_buffer=True)

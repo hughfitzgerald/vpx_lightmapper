@@ -487,6 +487,21 @@ def nest(context, objects, uv_bake_name, uv_nest_name, tex_w, tex_h, nestmap_nam
     return (nestmap_index, splitted_objects)
 
 
+def _set_pixels_from_gpu_buffer(image, image_data, n):
+    """Copy a GPU read-back into an image without a Python list. The list version
+    ([v for v in image_data]) made 268M Python floats (~10 GB) per 8192x8192 page and ran a
+    Mac out of memory while saving a nestmap. Falls back to it if the buffer can't be viewed."""
+    try:
+        arr = np.frombuffer(image_data, dtype=np.float32)
+        if arr.size != n:
+            raise ValueError(f'buffer holds {arr.size} values, expected {n}')
+        image.pixels.foreach_set(arr)
+        return
+    except (TypeError, ValueError, BufferError) as err:
+        logger.warning(f'. Pixel copy without a list failed ({err}), using the slow path')
+    image.pixels = [v for v in image_data]
+
+
 def cache_get(cache, image_path):
     """Load/cache an image without evicting images that may still be in use.
 
@@ -522,6 +537,7 @@ def cache_release(cache, image_path):
         if loaded == 'loaded' and img is not None:
             try:
                 if img.name in bpy.data.images and bpy.data.images.get(img.name) == img:
+                    vlm_utils.free_image_gpu(img)   # GPU copy from gpu.texture.from_image (Metal keeps it otherwise)
                     bpy.data.images.remove(img)
             except (ReferenceError, RuntimeError, TypeError):
                 pass
@@ -895,7 +911,7 @@ def render_nestmap(context, selection, uv_bake_name, nestmap, nestmap_name, nest
         image_data = offscreen_renders[i].texture_color.read()
         image_data.dimensions = target_w * target_h * 4
         pack_image = bpy.data.images.new(f'Nest {i}', target_w, target_h, alpha=has_alpha[i], float_buffer=True)
-        pack_image.pixels = [v for v in image_data]
+        _set_pixels_from_gpu_buffer(pack_image, image_data, target_w * target_h * 4)
         del image_data
         
         if len(targets) > 1:
@@ -955,7 +971,7 @@ def render_nestmap(context, selection, uv_bake_name, nestmap, nestmap_name, nest
             image_data = offscreen_normalmaps[i].texture_color.read()
             image_data.dimensions = target_w * target_h * 4
             pack_image = bpy.data.images.new(f'Nest {i}', target_w, target_h, alpha=has_alpha[i], float_buffer=True)
-            pack_image.pixels = [v for v in image_data]
+            _set_pixels_from_gpu_buffer(pack_image, image_data, target_w * target_h * 4)
             del image_data
             
             if len(targets) > 1:
@@ -986,6 +1002,7 @@ def render_nestmap(context, selection, uv_bake_name, nestmap, nestmap_name, nest
             pass
     gc.collect()
     bpy.data.scenes.remove(scene)
+    vlm_utils.release_gpu_memory()
     vlm_utils.set_diagnostic_stage(f'Nestmap {nestmap_index}: render/save complete')
     vlm_utils.diagnostic_snapshot(f'nestmap-{nestmap_index}-complete')
     logger.info(f'. Nestmap rendered and saved to {base_filepath}')
@@ -1316,76 +1333,87 @@ def perform_nesting(islands, uv_nest_name, tex_w, tex_h, padding, only_one_page=
     targets = []
     #islands = sorted(islands, key=lambda p:p['bb_area'], reverse=True)
     islands = sorted(islands, key=lambda p:p['pixcount'], reverse=True)
-    for index, island in enumerate(islands, start=1):
-        island_masks = island['masks']
-        if not island_masks: continue
-        island_w = len(island_masks[0]) # width is number of column
-        island_h = len(island_masks[1]) # height is number of column of 90 rotated island
-        if island_w > tex_w or island_h > tex_h:
-            # FIXME this needs to be handled gracefully (here it skips, but it will likely crash afterward)
-            logger.info(f'. Island #{index:>3}/{len(islands)} size is {island_w}x{island_h} and cannot be placed in a {tex_w}x{tex_h} texture, skipping island')
-            continue
-        x = y = n = 0
-        n_succeeded = 0
-        col_index = 0
-        rot_index = 0
-        rot_order = [0, 2, 1, 3] if island_w <= island_h else [1, 3, 0, 2]
-        while True:
-            col = col_index
-            rot = rot_order[rot_index]
-            x_start = x
-            y_start = y
-            mask = island_masks[rot]
-            w = len(mask)
-            if n >= len(targets):
-                targets.append([[(0, tex_h-1, tex_h)] for i in range(tex_w)])
-            target = targets[n]
-            col_index = (col_index + 1) % w
-            # Find matching y, if any, that allows to place all island's column spans
-            for span in mask[col]:
-                # First target span that is above current y and large enough to host the island span
-                place = next((place for place in target[x + col] if span[2] <= place[2] and y+span[1] <= place[1]), None)
-                if not place:
-                    x = x + 1
-                    break
-                if place[0] > y + span[0]:
-                    y = place[0] - span[0]
-            if x == x_start:
-                if y == y_start: # Placed at selected location
-                    n_succeeded = n_succeeded + 1
-                    if n_succeeded >= w:
+    native = None
+    try:
+        from . import vlm_nest_native
+        native = vlm_nest_native.place(islands, tex_w, tex_h, only_one_page, logger)
+    except ImportError:
+        pass
+    if native is not None:
+        targets, failed = native
+        if failed:
+            return NestMap(padding, islands, [], [])
+    else:
+        for index, island in enumerate(islands, start=1):
+            island_masks = island['masks']
+            if not island_masks: continue
+            island_w = len(island_masks[0]) # width is number of column
+            island_h = len(island_masks[1]) # height is number of column of 90 rotated island
+            if island_w > tex_w or island_h > tex_h:
+                # FIXME this needs to be handled gracefully (here it skips, but it will likely crash afterward)
+                logger.info(f'. Island #{index:>3}/{len(islands)} size is {island_w}x{island_h} and cannot be placed in a {tex_w}x{tex_h} texture, skipping island')
+                continue
+            x = y = n = 0
+            n_succeeded = 0
+            col_index = 0
+            rot_index = 0
+            rot_order = [0, 2, 1, 3] if island_w <= island_h else [1, 3, 0, 2]
+            while True:
+                col = col_index
+                rot = rot_order[rot_index]
+                x_start = x
+                y_start = y
+                mask = island_masks[rot]
+                w = len(mask)
+                if n >= len(targets):
+                    targets.append([[(0, tex_h-1, tex_h)] for i in range(tex_w)])
+                target = targets[n]
+                col_index = (col_index + 1) % w
+                # Find matching y, if any, that allows to place all island's column spans
+                for span in mask[col]:
+                    # First target span that is above current y and large enough to host the island span
+                    place = next((place for place in target[x + col] if span[2] <= place[2] and y+span[1] <= place[1]), None)
+                    if not place:
+                        x = x + 1
                         break
-                else: # Failed to place at selected location, but found a position upper to test
+                    if place[0] > y + span[0]:
+                        y = place[0] - span[0]
+                if x == x_start:
+                    if y == y_start: # Placed at selected location
+                        n_succeeded = n_succeeded + 1
+                        if n_succeeded >= w:
+                            break
+                    else: # Failed to place at selected location, but found a position upper to test
+                        n_succeeded = 0
+                else: # Failed to place using the selected row, moving right
                     n_succeeded = 0
-            else: # Failed to place using the selected row, moving right
-                n_succeeded = 0
-                y = 0
-                if x + w >= tex_w: # Fully failed, test with next rotation, or, if all rotations tested, go to next page (if not running in single page mode)
-                    x = 0
-                    col_index = 0
-                    rot_index = rot_index + 1
-                    if rot_index >= len(island_masks):
-                        rot_index = 0
-                        n = n + 1
-                        if only_one_page: # Fast Fail if packing to a single page
-                            island['place'] = (n, x, y, rot) # mark it to identify the first offender
-                            logger.info(f'. Island #{index:>3}/{len(islands)} could not be placed (single page mode) pixcount:{island["pixcount"]:>7}px  from {island["source"][0].name}')
-                            return NestMap(padding, islands, [], [])
-        island['place'] = (n, x, y, rot)
-        # logger.info(f'. Island #{index:>3}/{len(islands)} placed on nestmap #{n} at {x:>4}, {y:>4} o:{rot} pixcount:{island["pixcount"]:>7}px  from {island["source"][0].name}')
+                    y = 0
+                    if x + w >= tex_w: # Fully failed, test with next rotation, or, if all rotations tested, go to next page (if not running in single page mode)
+                        x = 0
+                        col_index = 0
+                        rot_index = rot_index + 1
+                        if rot_index >= len(island_masks):
+                            rot_index = 0
+                            n = n + 1
+                            if only_one_page: # Fast Fail if packing to a single page
+                                island['place'] = (n, x, y, rot) # mark it to identify the first offender
+                                logger.info(f'. Island #{index:>3}/{len(islands)} could not be placed (single page mode) pixcount:{island["pixcount"]:>7}px  from {island["source"][0].name}')
+                                return NestMap(padding, islands, [], [])
+            island['place'] = (n, x, y, rot)
+            # logger.info(f'. Island #{index:>3}/{len(islands)} placed on nestmap #{n} at {x:>4}, {y:>4} o:{rot} pixcount:{island["pixcount"]:>7}px  from {island["source"][0].name}')
         
-        # Update target mask
-        target_mask = targets[n]
-        for col, spans in enumerate(island_masks[rot]):
-            for span in spans:
-                for i, check in enumerate(target_mask[x + col]):
-                    if span[2] <= check[2] and y+span[1] <= check[1]:
-                        target_mask[x + col].pop(i)
-                        if y+span[1] < check[1]:
-                            target_mask[x + col].insert(i, (y+span[1], check[1], check[1] - (y+span[1]) + 1))
-                        if check[0] < y+span[0]:
-                            target_mask[x + col].insert(i, (check[0], y+span[0], y+span[0] - check[0] + 1))
-                        break
+            # Update target mask
+            target_mask = targets[n]
+            for col, spans in enumerate(island_masks[rot]):
+                for span in spans:
+                    for i, check in enumerate(target_mask[x + col]):
+                        if span[2] <= check[2] and y+span[1] <= check[1]:
+                            target_mask[x + col].pop(i)
+                            if y+span[1] < check[1]:
+                                target_mask[x + col].insert(i, (y+span[1], check[1], check[1] - (y+span[1]) + 1))
+                            if check[0] < y+span[0]:
+                                target_mask[x + col].insert(i, (check[0], y+span[0], y+span[0] - check[0] + 1))
+                            break
 
     # Crop targets to smallest power of two (if not DX9 will lower the texture quality...)
     target_heights = []

@@ -1538,13 +1538,18 @@ def render_all_groups(op, context):
         dup = obj.copy()
         dup.data = dup.data.copy()
         render_col.objects.link(dup)
-        with context.temp_override(active_object=dup, selected_objects=[dup]):
-            for modifier in dup.modifiers:
+        # modifier_apply acts on the context's 'object': without overriding it, the operator is cancelled (or applied to
+        # whatever object is active) without raising, and the bake misses the modifiers
+        with context.temp_override(object=dup, active_object=dup, selected_objects=[dup], selected_editable_objects=[dup]):
+            for modifier in list(dup.modifiers):
                 if modifier.show_render:
+                    name = modifier.name
                     try:
-                        bpy.ops.object.modifier_apply(modifier=modifier.name)
-                    except:
-                        logger.info(f'. ERROR {obj.name} has an invalid modifier which was not applied')
+                        applied = 'FINISHED' in bpy.ops.object.modifier_apply(modifier=name)
+                    except Exception:
+                        applied = False
+                    if not applied:
+                        logger.info(f'. ERROR {obj.name}: modifier {name} is invalid and was not applied')
             dup.modifiers.clear()
         # Own material copies, so joined objects never share an image node (and the source materials stay untouched)
         mat_copies = []
