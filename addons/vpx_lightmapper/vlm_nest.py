@@ -824,7 +824,7 @@ def render_nestmap(context, selection, uv_bake_name, nestmap, nestmap_name, nest
                     if not obj.vlmSettings.is_lightmap and obj.vlmSettings.bake_hdr_range > 1.0:
                         render_shader.uniform_float("hdr_scale", 1.0 / obj.vlmSettings.bake_hdr_range)
                     else:
-                        render_shader.uniform_float("hdr_scale", 1.0)
+                        render_shader.uniform_float("hdr_scale", float(obj.get('vlm_lightmap_gain', 1.0)) if obj.vlmSettings.is_lightmap else 1.0)
                     render_shader.uniform_float("src_size", (src_w, src_h))
                     render_shader.uniform_float("dst_size", (target_w, target_h))
                     render_shader.uniform_float("ref_width", mask_w)

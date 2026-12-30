@@ -381,7 +381,9 @@ def create_bake_meshes(op, context):
             bpy.ops.object.mode_set(mode='OBJECT')
 
             # Subdivide long edges to avoid visible projection distortion, and allow better lightmap face pruning (recursive subdivisions)
-            opt_cut_threshold = 0.1
+            # Scene custom property 'vlm_cut_threshold' (fraction of the render height): shorter edges let the pruning, which
+            # drops whole triangles, drop more unlit area (less overdraw in VPX), for more triangles. Unset: 0.1
+            opt_cut_threshold = max(0.005, float(context.scene.get('vlm_cut_threshold', 0.1)))
             for i in range(8): # FIXME Limit the amount since there are situations were subdividing fails
                 bme = bmesh.new()
                 bme.from_mesh(dup.data)
@@ -561,7 +563,11 @@ def create_bake_meshes(op, context):
                 bake_instance.vlmSettings.bake_lighting = light_name
                 bake_instance.vlmSettings.bake_nestmap = prev_nestmap
                 bake_instance.vlmSettings.bake_collections = bake_col.name
-                bake_instance.vlmSettings.bake_hdr_range = hdr_range
+                # Optional gain on this light's lightmaps (custom property on the light), applied when the renders are copied
+                # to the nestmaps: brightens a light past what its energy can do under Cycles' indirect clamp, with no re-render.
+                gain = max([float(l.get('vlm_lightmap_gain', 1.0)) for l in lights], default=1.0) if lights else 1.0
+                bake_instance['vlm_lightmap_gain'] = gain
+                bake_instance.vlmSettings.bake_hdr_range = hdr_range * gain
                 bake_instance.vlmSettings.bake_sync_light = ';'.join([l.name for l in lights]) if lights else ''
                 bake_instance.vlmSettings.bake_sync_trans = pivot_obj if pivot_obj is not None else ''
 
